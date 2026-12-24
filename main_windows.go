@@ -83,12 +83,15 @@ const (
 	menuOpenCodex      = 1001
 	menuPreview        = 1002
 	menuEditName       = 1003
-	menuMascotCodex    = 1004
-	menuMascotCloud    = 1005
-	menuFastMode       = 1006
-	menuTriggerOnFocus = 1007
-	menuAutoStart      = 1008
-	menuExit           = 1009
+	menuFontSignature  = 1004
+	menuFontCursive    = 1005
+	menuFontApple      = 1006
+	menuMascotCodex    = 1007
+	menuMascotCloud    = 1008
+	menuFastMode       = 1009
+	menuTriggerOnFocus = 1010
+	menuAutoStart      = 1011
+	menuExit           = 1012
 )
 
 var (
@@ -296,6 +299,22 @@ func (a *appState) showTrayMenu() {
 	appendItem(mfString, menuEditName, "自定义名称（当前："+nameLabel+"）...")
 	appendItem(mfSeparator, 0, "")
 
+	fSigFlags := uintptr(mfString)
+	fCurFlags := uintptr(mfString)
+	fAppFlags := uintptr(mfString)
+	switch cfg.FontStyle {
+	case "cursive":
+		fCurFlags |= mfChecked
+	case "apple":
+		fAppFlags |= mfChecked
+	default:
+		fSigFlags |= mfChecked
+	}
+	appendItem(fSigFlags, menuFontSignature, "字体：俊逸签名体（龙藏）")
+	appendItem(fCurFlags, menuFontCursive, "字体：飘逸草书签名（毛草）")
+	appendItem(fAppFlags, menuFontApple, "字体：苹果极细体")
+	appendItem(mfSeparator, 0, "")
+
 	codexFlags := uintptr(mfString)
 	cloudFlags := uintptr(mfString)
 	if cfg.Mascot == "cloud" {
@@ -373,6 +392,24 @@ func (a *appState) handleMenuCommand(id uint32) {
 			a.watcher.suppressNext(60 * time.Second)
 		}
 		a.overlay.requestEditName()
+	case menuFontSignature:
+		a.updateSettings(func(c *Settings) { c.FontStyle = "signature" })
+		if a.watcher != nil {
+			a.watcher.suppressNext(7 * time.Second)
+		}
+		a.overlay.requestPlay(nil, false)
+	case menuFontCursive:
+		a.updateSettings(func(c *Settings) { c.FontStyle = "cursive" })
+		if a.watcher != nil {
+			a.watcher.suppressNext(7 * time.Second)
+		}
+		a.overlay.requestPlay(nil, false)
+	case menuFontApple:
+		a.updateSettings(func(c *Settings) { c.FontStyle = "apple" })
+		if a.watcher != nil {
+			a.watcher.suppressNext(7 * time.Second)
+		}
+		a.overlay.requestPlay(nil, false)
 	case menuMascotCodex:
 		a.updateSettings(func(c *Settings) { c.Mascot = "codex" })
 		if a.watcher != nil {

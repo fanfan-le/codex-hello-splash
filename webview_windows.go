@@ -283,6 +283,7 @@ func (ov *splashOverlay) handleWebMessage(raw string) {
 	case "ready":
 		logDebug("webview ready received")
 		ov.ready = true
+		ov.prefetchCurrentFont()
 		if ov.pendingEdit {
 			ov.openNameEditorOnUIThread()
 		} else if ov.pendingPlay {
@@ -442,6 +443,19 @@ func (ov *splashOverlay) openNameEditorOnUIThread() {
 	ov.chromium.Eval(script)
 }
 
+func (ov *splashOverlay) prefetchCurrentFont() {
+	if ov.chromium == nil {
+		return
+	}
+	cfg := ov.getSettings()
+	nameJSON, _ := json.Marshal(cfg.Name)
+	script := fmt.Sprintf(
+		`window.__codexSplash && window.__codexSplash.prefetch({ name: %s, fontStyle: %q });`,
+		string(nameJSON), cfg.FontStyle,
+	)
+	ov.chromium.Eval(script)
+}
+
 func (ov *splashOverlay) playNowOnUIThread() {
 	if ov.chromium == nil {
 		return
@@ -483,8 +497,8 @@ func (ov *splashOverlay) playNowOnUIThread() {
 	}
 	nameJSON, _ := json.Marshal(cfg.Name)
 	script := fmt.Sprintf(
-		`window.__codexSplash && window.__codexSplash.play({ mascot: %q, fastMode: %s, name: %s });`,
-		cfg.Mascot, fastJS, string(nameJSON),
+		`window.__codexSplash && window.__codexSplash.play({ mascot: %q, fastMode: %s, name: %s, fontStyle: %q });`,
+		cfg.Mascot, fastJS, string(nameJSON), cfg.FontStyle,
 	)
 	ov.chromium.Eval(script)
 

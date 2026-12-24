@@ -4,8 +4,9 @@ import WebKit
 // MARK: - Persistent Settings
 
 struct SplashSettings: Codable {
-    var name: String = "codex"      // custom greeting name shown after "hello " (empty => "hello!")
-    var mascot: String = "codex"    // "codex" or "cloud"
+    var name: String = "codex"          // custom greeting name shown after "hello " (empty => "hello!")
+    var fontStyle: String = "signature" // "signature" (Long Cang), "cursive" (Liu Jian Mao Cao), or "apple"
+    var mascot: String = "codex"        // "codex" or "cloud"
     var fastMode: Bool = false
     var triggerOnFocus: Bool = true // also trigger when returning to Codex after >= 8s in another app
     var targetBundleIds: [String] = ["com.openai.codex"]
@@ -41,6 +42,9 @@ struct SplashSettings: Codable {
         }
         var cfg = decoded
         cfg.name = sanitizeName(cfg.name)
+        if cfg.fontStyle != "signature" && cfg.fontStyle != "cursive" && cfg.fontStyle != "apple" {
+            cfg.fontStyle = "signature"
+        }
         if cfg.mascot != "codex" && cfg.mascot != "cloud" {
             cfg.mascot = "codex"
         }
@@ -190,8 +194,9 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler {
         let cfg = getSettings()
         let fastJS = cfg.fastMode ? "true" : "false"
         let mascotJS = cfg.mascot == "cloud" ? "cloud" : "codex"
+        let fontJS = (cfg.fontStyle == "cursive" || cfg.fontStyle == "apple") ? cfg.fontStyle : "signature"
         let nameJS = encodeJSONString(cfg.name)
-        let js = "window.__codexSplash && window.__codexSplash.play({ mascot: '\(mascotJS)', fastMode: \(fastJS), name: \(nameJS) });"
+        let js = "window.__codexSplash && window.__codexSplash.play({ mascot: '\(mascotJS)', fastMode: \(fastJS), name: \(nameJS), fontStyle: '\(fontJS)' });"
         webView.evaluateJavaScript(js, completionHandler: nil)
 
         failsafeWorkItem?.cancel()
@@ -239,6 +244,10 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler {
         switch type {
         case "ready":
             isReady = true
+            let cfg = getSettings()
+            let fontJS = (cfg.fontStyle == "cursive" || cfg.fontStyle == "apple") ? cfg.fontStyle : "signature"
+            let nameJS = encodeJSONString(cfg.name)
+            webView.evaluateJavaScript("window.__codexSplash && window.__codexSplash.prefetch({ name: \(nameJS), fontStyle: '\(fontJS)' });", completionHandler: nil)
             if pendingPlay {
                 playOnMain()
             }
@@ -264,6 +273,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var focusCodexOnFinish = false
 
     private var itemEditName: NSMenuItem!
+    private var itemFontSignature: NSMenuItem!
+    private var itemFontCursive: NSMenuItem!
+    private var itemFontApple: NSMenuItem!
     private var itemCodexMascot: NSMenuItem!
     private var itemCloudMascot: NSMenuItem!
     private var itemFastMode: NSMenuItem!
@@ -343,6 +355,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(.separator())
 
+        itemFontSignature = NSMenuItem(title: "字体：俊逸签名体（龙藏）", action: #selector(onSelectFontSignature), keyEquivalent: "")
+        itemFontSignature.target = self
+        menu.addItem(itemFontSignature)
+
+        itemFontCursive = NSMenuItem(title: "字体：飘逸草书签名（毛草）", action: #selector(onSelectFontCursive), keyEquivalent: "")
+        itemFontCursive.target = self
+        menu.addItem(itemFontCursive)
+
+        itemFontApple = NSMenuItem(title: "字体：苹果极细体", action: #selector(onSelectFontApple), keyEquivalent: "")
+        itemFontApple.target = self
+        menu.addItem(itemFontApple)
+
+        menu.addItem(.separator())
+
         itemCodexMascot = NSMenuItem(title: "图案：Codex 3D 徽标", action: #selector(onSelectCodexMascot), keyEquivalent: "")
         itemCodexMascot.target = self
         menu.addItem(itemCodexMascot)
@@ -378,6 +404,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func refreshMenuStates() {
         let nameLabel = settings.name.isEmpty ? "仅 hello！" : settings.name
         itemEditName?.title = "自定义名称（当前：\(nameLabel)）..."
+        itemFontSignature?.state = (settings.fontStyle == "signature") ? .on : .off
+        itemFontCursive?.state = (settings.fontStyle == "cursive") ? .on : .off
+        itemFontApple?.state = (settings.fontStyle == "apple") ? .on : .off
         itemCodexMascot?.state = (settings.mascot == "codex") ? .on : .off
         itemCloudMascot?.state = (settings.mascot == "cloud") ? .on : .off
         itemFastMode?.state = settings.fastMode ? .on : .off
@@ -550,6 +579,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             suppressUntil = Date().addingTimeInterval(2.0)
         }
+    }
+
+    @objc private func onSelectFontSignature() {
+        settings.fontStyle = "signature"
+        settings.save()
+        refreshMenuStates()
+        suppressUntil = Date().addingTimeInterval(7.0)
+        focusCodexOnFinish = false
+        overlay.play()
+    }
+
+    @objc private func onSelectFontCursive() {
+        settings.fontStyle = "cursive"
+        settings.save()
+        refreshMenuStates()
+        suppressUntil = Date().addingTimeInterval(7.0)
+        focusCodexOnFinish = false
+        overlay.play()
+    }
+
+    @objc private func onSelectFontApple() {
+        settings.fontStyle = "apple"
+        settings.save()
+        refreshMenuStates()
+        suppressUntil = Date().addingTimeInterval(7.0)
+        focusCodexOnFinish = false
+        overlay.play()
     }
 
     @objc private func onSelectCodexMascot() {

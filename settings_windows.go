@@ -22,6 +22,7 @@ const (
 type Settings struct {
 	Name           string `json:"name"`           // custom greeting name shown after "hello " (empty => "hello!")
 	NameSet        bool   `json:"nameSet"`        // distinguishes intentional empty name from unset config
+	FontStyle      string `json:"fontStyle"`      // "signature" (Long Cang), "cursive" (Liu Jian Mao Cao), or "apple"
 	Mascot         string `json:"mascot"`         // "codex" or "cloud"
 	FastMode       bool   `json:"fastMode"`       // 1.45x speed when true
 	TriggerOnFocus bool   `json:"triggerOnFocus"` // also trigger when returning to Codex after being in another app
@@ -33,6 +34,7 @@ func defaultSettings() Settings {
 	return Settings{
 		Name:           defaultDisplayName,
 		NameSet:        true,
+		FontStyle:      "signature",
 		Mascot:         "codex",
 		FastMode:       false,
 		TriggerOnFocus: true,
@@ -88,6 +90,9 @@ func loadSettings() Settings {
 		}
 	}
 	cfg.Name = sanitizeName(cfg.Name)
+	if cfg.FontStyle != "signature" && cfg.FontStyle != "cursive" && cfg.FontStyle != "apple" {
+		cfg.FontStyle = "signature"
+	}
 	if cfg.Mascot != "codex" && cfg.Mascot != "cloud" {
 		cfg.Mascot = "codex"
 	}

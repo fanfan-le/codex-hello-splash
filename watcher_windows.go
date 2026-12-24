@@ -29,8 +29,127 @@ var (
 	procGetForegroundWindow      = modUser32W.NewProc("GetForegroundWindow")
 	procSetForegroundWindow      = modUser32W.NewProc("SetForegroundWindow")
 	procShowWindowW              = modUser32W.NewProc("ShowWindow")
+	procPrintWindow              = modUser32W.NewProc("PrintWindow")
+	procGetDC                    = modUser32W.NewProc("GetDC")
+	procReleaseDC                = modUser32W.NewProc("ReleaseDC")
+	procCreateCompatibleDC       = modGdi32.NewProc("CreateCompatibleDC")
+	procDeleteDC                 = modGdi32.NewProc("DeleteDC")
+	procCreateDIBSection         = modGdi32.NewProc("CreateDIBSection")
+	procSelectObject             = modGdi32.NewProc("SelectObject")
+	procDeleteObject             = modGdi32.NewProc("DeleteObject")
 	procDwmGetWindowAttribute    = modDwmApiW.NewProc("DwmGetWindowAttribute")
 )
+
+type bitmapInfoHeader struct {
+	BiSize          uint32
+	BiWidth         int32
+	BiHeight        int32
+	BiPlanes        uint16
+	BiBitCount      uint16
+	BiCompression   uint32
+	BiSizeImage     uint32
+	BiXPelsPerMeter int32
+	BiYPelsPerMeter int32
+	BiClrUsed       uint32
+	BiClrImportant  uint32
+}
+
+type bitmapInfo struct {
+	Header bitmapInfoHeader
+	Colors [1]uint32
+}
+
+// isCodexUIPainted uses PrintWindow(PW_RENDERFULLCONTENT) to check whether Codex's real workspace UI
+// (sidebar, buttons, text) has finished rendering rather than still showing the flat dark loading spinner.
+func isCodexUIPainted(hwnd uintptr) bool {
+	if hwnd == 0 {
+		return false
+	}
+	var rc winRect
+	procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
+	w := int(rc.Right - rc.Left)
+	h := int(rc.Bottom - rc.Top)
+	if w < 420 || h < 300 {
+		return false
+	}
+
+	screenDC, _, _ := procGetDC.Call(0)
+	if screenDC == 0 {
+		return false
+	}
+	defer procReleaseDC.Call(0, screenDC)
+
+	memDC, _, _ := procCreateCompatibleDC.Call(screenDC)
+	if memDC == 0 {
+		return false
+	}
+	defer procDeleteDC.Call(memDC)
+
+	var bi bitmapInfo
+	bi.Header.BiSize = uint32(unsafe.Sizeof(bi.Header))
+	bi.Header.BiWidth = int32(w)
+	bi.Header.BiHeight = -int32(h) // top-down DIB
+	bi.Header.BiPlanes = 1
+	bi.Header.BiBitCount = 32
+
+	var bits unsafe.Pointer
+	hBmp, _, _ := procCreateDIBSection.Call(
+		memDC,
+		uintptr(unsafe.Pointer(&bi)),
+		0,
+		uintptr(unsafe.Pointer(&bits)),
+		0, 0,
+	)
+	if hBmp == 0 || bits == nil {
+		return false
+	}
+	defer procDeleteObject.Call(hBmp)
+
+	oldBmp, _, _ := procSelectObject.Call(memDC, hBmp)
+	defer procSelectObject.Call(memDC, oldBmp)
+
+	const pwRenderFullContent = 2
+	ok, _, _ := procPrintWindow.Call(hwnd, memDC, pwRenderFullContent)
+	if ok == 0 {
+		return false
+	}
+
+	// Sample the left sidebar & upper content strip (away from the center loading flower!).
+	// On Codex's loading spinner screen this region is completely flat charcoal (spread < 12, brightPx = 0).
+	// Once Codex mounts its workspace UI (sidebar, threads, controls), spread jumps > 35 and brightPx >= 12.
+	pixels := unsafe.Slice((*byte)(bits), w*h*4)
+	minL, maxL := 255, 0
+	brightPx := 0
+	maxY := h - 30
+	if maxY > 480 {
+		maxY = 480
+	}
+	maxX := w - 30
+	if maxX > 280 {
+		maxX = 280
+	}
+	for y := 64; y < maxY; y += 8 {
+		rowOff := y * w * 4
+		for x := 24; x < maxX; x += 8 {
+			off := rowOff + x*4
+			b := int(pixels[off])
+			g := int(pixels[off+1])
+			r := int(pixels[off+2])
+			luma := (r*299 + g*587 + b*114) / 1000
+			if luma < minL {
+				minL = luma
+			}
+			if luma > maxL {
+				maxL = luma
+			}
+			if luma > 68 {
+				brightPx++
+			}
+		}
+	}
+	spread := maxL - minL
+	return spread >= 28 && brightPx >= 10
+}
 
 type winRect struct {
 	Left   int32

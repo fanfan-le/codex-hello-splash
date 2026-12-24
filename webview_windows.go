@@ -20,6 +20,8 @@ const (
 	wsPopup              = 0x80000000
 	wsExTopmost          = 0x00000008
 	wsExToolWindow       = 0x00000080
+	wsExLayered          = 0x00080000
+	lwaAlpha             = 0x00000002
 	swHide               = 0
 	swShow               = 5
 	swShowNA             = 8
@@ -34,6 +36,7 @@ const (
 	wmAppPlaySplash      = wmApp + 11
 	wmAppHideSplash      = wmApp + 12
 	wmAppEditName        = wmApp + 13
+	wmAppReleaseApp      = wmApp + 14
 	blackBrush           = 4
 	dwmwaWindowCorner    = 33
 	dwmwcpDoNotRound     = 1
@@ -53,6 +56,7 @@ var (
 	procDefWindowProcW                = modUser32.NewProc("DefWindowProcW")
 	procSetWindowPos                  = modUser32.NewProc("SetWindowPos")
 	procShowWindow                    = modUser32.NewProc("ShowWindow")
+	procSetLayeredWindowAttributes    = modUser32.NewProc("SetLayeredWindowAttributes")
 	procBeginPaint                    = modUser32.NewProc("BeginPaint")
 	procEndPaint                      = modUser32.NewProc("EndPaint")
 	procFillRect                      = modUser32.NewProc("FillRect")
@@ -116,6 +120,9 @@ type splashMessage struct {
 	Type   string `json:"type"`
 	Reason string `json:"reason"`
 	Name   string `json:"name"`
+	Style  string `json:"style"`
+	Family string `json:"family"`
+	Loaded bool   `json:"loaded"`
 }
 
 // splashOverlay owns the pre-warmed transparent borderless WebView2 splash & rename overlay.
@@ -131,6 +138,7 @@ type splashOverlay struct {
 	active        bool
 	editing       bool
 	focusAfter    bool
+	readyWaitStop chan struct{}
 	failsafeTimer *time.Timer
 	onFinished    func(reason string)
 	onNameSaved   func(newName string)
@@ -173,8 +181,10 @@ func newSplashOverlay(
 	procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
 
 	title, _ := syscall.UTF16PtrFromString("Hello Codex")
+	// WS_EX_LAYERED + LWA_ALPHA=254 keeps WebView2 99.6% opaque visually while ensuring Chromium's
+	// NativeWindowOcclusionTrackerWin NEVER marks the underlying Codex window as OCCLUDED!
 	hwnd, _, err := procCreateWindowExW.Call(
-		wsExTopmost|wsExToolWindow,
+		wsExTopmost|wsExToolWindow|wsExLayered,
 		uintptr(unsafe.Pointer(className)),
 		uintptr(unsafe.Pointer(title)),
 		wsPopup,
@@ -185,6 +195,7 @@ func newSplashOverlay(
 		return nil, fmt.Errorf("create splash window failed: %w", err)
 	}
 	ov.hwnd = hwnd
+	procSetLayeredWindowAttributes.Call(hwnd, 0, 254, lwaAlpha)
 
 	margins := dwmMargins{-1, -1, -1, -1}
 	procDwmExtendFrameIntoClientArea.Call(hwnd, uintptr(unsafe.Pointer(&margins)))
@@ -267,6 +278,12 @@ func splashWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			globalOverlay.openNameEditorOnUIThread()
 		}
 		return 0
+	case wmAppReleaseApp:
+		if globalOverlay != nil && globalOverlay.chromium != nil && globalOverlay.active {
+			logDebug("releasing splash hold: Codex workspace UI is ready")
+			globalOverlay.chromium.Eval(`window.__codexSplash && window.__codexSplash.releaseApp();`)
+		}
+		return 0
 	case wmDestroy:
 		return 0
 	}
@@ -292,6 +309,8 @@ func (ov *splashOverlay) handleWebMessage(raw string) {
 	case "finished":
 		logDebug("webview finished reason=" + msg.Reason)
 		ov.hideNowOnUIThread(msg.Reason)
+	case "fontStatus":
+		logDebug(fmt.Sprintf("fontStatus style=%s family=%q loaded=%v", msg.Style, msg.Family, msg.Loaded))
 	case "saveName":
 		ov.editing = false
 		if ov.onNameSaved != nil {
@@ -355,10 +374,22 @@ func (ov *splashOverlay) computeSplashBounds(target *winRect) winRect {
 
 	var w, h, left, top int32
 	if target != nil && (target.Right-target.Left) >= 640 && (target.Bottom-target.Top) >= 420 {
-		w = (target.Right - target.Left) + shadowPad*2
-		h = (target.Bottom - target.Top) + shadowPad*2
-		left = target.Left - shadowPad
-		top = target.Top - shadowPad
+		// Inset slightly inside Codex's frame (like a floating Apple Hello card) so Codex stays
+		// un-occluded and paints its workspace smoothly behind the splash.
+		tw := target.Right - target.Left
+		th := target.Bottom - target.Top
+		cardW := int32(float64(tw) * 0.90)
+		cardH := int32(float64(th) * 0.88)
+		if cardW > 1180 {
+			cardW = 1180
+		}
+		if cardH > 780 {
+			cardH = 780
+		}
+		w = cardW + shadowPad*2
+		h = cardH + shadowPad*2
+		left = target.Left + (tw-w)/2
+		top = target.Top + (th-h)/2
 	} else {
 		cardW := int32(float64(workW) * 0.74)
 		cardH := int32(float64(workH) * 0.78)
@@ -495,22 +526,74 @@ func (ov *splashOverlay) playNowOnUIThread() {
 	if cfg.FastMode {
 		fastJS = "true"
 	}
+	holdJS := "false"
+	if ov.focusAfter {
+		holdJS = "true"
+		ov.startCodexReadyMonitor()
+	} else {
+		ov.stopCodexReadyMonitor()
+	}
 	nameJSON, _ := json.Marshal(cfg.Name)
 	script := fmt.Sprintf(
-		`window.__codexSplash && window.__codexSplash.play({ mascot: %q, fastMode: %s, name: %s, fontStyle: %q });`,
-		cfg.Mascot, fastJS, string(nameJSON), cfg.FontStyle,
+		`window.__codexSplash && window.__codexSplash.play({ mascot: %q, fastMode: %s, name: %s, fontStyle: %q, holdForApp: %s });`,
+		cfg.Mascot, fastJS, string(nameJSON), cfg.FontStyle, holdJS,
 	)
 	ov.chromium.Eval(script)
 
 	if ov.failsafeTimer != nil {
 		ov.failsafeTimer.Stop()
 	}
-	ov.failsafeTimer = time.AfterFunc(9500*time.Millisecond, func() {
+	ov.failsafeTimer = time.AfterFunc(15500*time.Millisecond, func() {
 		procPostMessageW.Call(ov.hwnd, wmAppHideSplash, 0, 0)
 	})
 }
 
+func (ov *splashOverlay) stopCodexReadyMonitor() {
+	if ov.readyWaitStop != nil {
+		close(ov.readyWaitStop)
+		ov.readyWaitStop = nil
+	}
+}
+
+// startCodexReadyMonitor polls Codex's offscreen window bitmap via PrintWindow until the real workspace UI
+// replaces the blank loading spinner, then signals JS to seamlessly cross-fade into Codex.
+func (ov *splashOverlay) startCodexReadyMonitor() {
+	ov.stopCodexReadyMonitor()
+	stopCh := make(chan struct{})
+	ov.readyWaitStop = stopCh
+	hwnd := ov.hwnd
+
+	go func() {
+		ticker := time.NewTicker(240 * time.Millisecond)
+		defer ticker.Stop()
+		deadline := time.After(11500 * time.Millisecond)
+
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-deadline:
+				procPostMessageW.Call(hwnd, wmAppReleaseApp, 0, 0)
+				return
+			case <-ticker.C:
+				info, visible, _ := findCodexMainWindow()
+				if visible && isCodexUIPainted(info.HWND) {
+					// Give React 180ms to finish settling layout before cross-fade reveal.
+					select {
+					case <-stopCh:
+						return
+					case <-time.After(180 * time.Millisecond):
+						procPostMessageW.Call(hwnd, wmAppReleaseApp, 0, 0)
+						return
+					}
+				}
+			}
+		}
+	}()
+}
+
 func (ov *splashOverlay) hideNowOnUIThread(reason string) {
+	ov.stopCodexReadyMonitor()
 	if ov.failsafeTimer != nil {
 		ov.failsafeTimer.Stop()
 		ov.failsafeTimer = nil

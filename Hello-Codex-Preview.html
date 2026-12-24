@@ -236,8 +236,8 @@
   .font-autograph-cjk {
     font-family: "Long Cang", "Xingkai SC", "STXingkai", "Kaiti SC", cursive;
     font-weight: 400;
-    font-size: 120px;
-    letter-spacing: 0.05em;
+    font-size: 112px;
+    letter-spacing: 0.06em;
     fill: url(#pearlInkGrad);
   }
 
@@ -894,16 +894,20 @@
     for (const url of urls) {
       const ok = await loadStylesheet(url, 1600);
       if (ok) {
+        let loaded = false;
         try {
           await Promise.race([
-            document.fonts.load(`120px "${spec.family}"`, uniqueChars),
-            new Promise(r => setTimeout(r, 1400))
+            document.fonts.load(`112px "${spec.family}"`, uniqueChars),
+            new Promise(r => setTimeout(r, 1600))
           ]);
+          loaded = document.fonts.check(`112px "${spec.family}"`, uniqueChars);
         } catch (_) {}
         loadedFontKeys.add(key);
+        postHostMessage({ type: 'fontStatus', style: styleName, family: spec.family, loaded });
         return;
       }
     }
+    postHostMessage({ type: 'fontStatus', style: styleName, family: spec.family, loaded: false });
   }
 
   // =========================================================================
@@ -1120,7 +1124,7 @@
     const isAutograph = (fs === 'autograph');
     layout.showFlourish = isSigLook;
     layout.tiltDeg = isSigLook ? -2.0 : 0;
-    layout.skewXDeg = isAutograph ? (hasCJK(clean) ? -8.5 : -11.5) : 0;
+    layout.skewXDeg = isAutograph ? (hasCJK(clean) ? -10.5 : -11.5) : 0;
 
     const fullGreet = isFullGreeting(clean);
     let leftEdge = 150;
@@ -1259,6 +1263,10 @@
     fontStyle: 'autograph',
     mascot: 'codex',
     fastMode: false,
+    holdForApp: false,
+    appReleased: true,
+    holdStartedAt: 0,
+    holdAccumSec: 0,
     running: false,
     dismissing: false,
     dismissStart: 0,
@@ -1321,7 +1329,7 @@
     activeSpark.setAttribute('opacity', '0');
   }
 
-  function renderFrame(t) {
+  function renderFrame(t, holdWaveTime) {
     const writeEnd = layout.hasName ? 2.52 : 1.50;
     const te = t + (2.52 - writeEnd);
 
@@ -1488,7 +1496,8 @@
 
     colorDots.setAttribute('opacity', `${dotsVis.toFixed(3)}`);
     if (dotsVis > 0.005) {
-      const waveT = (te - 4.56) * 11.5;
+      const waveBase = typeof holdWaveTime === 'number' ? holdWaveTime : te;
+      const waveT = (waveBase - 4.56) * 10.5;
       const b1 = -Math.abs(Math.sin(waveT)) * 11;
       const b2 = -Math.abs(Math.sin(waveT - 0.65)) * 12;
       const b3 = -Math.abs(Math.sin(waveT - 1.30)) * 11;
@@ -1532,12 +1541,40 @@
       return;
     }
 
-    const t = state.pausedAt !== null
+    const rawT = state.pausedAt !== null
       ? state.pausedAt
-      : ((now - state.startTime) * 0.001) * speed;
+      : ((now - state.startTime) * 0.001) * speed - state.holdAccumSec;
 
-    drawAurora(t);
-    renderFrame(t);
+    // Seamless App-Ready Hold: if host asked to wait for Codex UI to finish cold booting,
+    // hold cleanly on the centered 3D emblem colorful thinking-dots beat (capped at 6.5s max)!
+    const writeEnd = layout.hasName ? 2.52 : 1.50;
+    const holdPointT = 4.92 - (2.52 - writeEnd);
+    let t = rawT;
+    let waveTime = null;
+
+    if (state.pausedAt === null && state.holdForApp && !state.appReleased && rawT >= holdPointT) {
+      if (state.holdStartedAt === 0) {
+        state.holdStartedAt = now;
+      }
+      const heldRealSec = (now - state.holdStartedAt) * 0.001;
+      if (heldRealSec >= 6.5) {
+        // Failsafe cap so we never hold forever
+        state.holdAccumSec += heldRealSec * speed;
+        state.holdStartedAt = 0;
+        state.appReleased = true;
+        t = holdPointT;
+      } else {
+        t = holdPointT;
+        waveTime = 4.92 + heldRealSec * 1.05;
+      }
+    } else if (state.holdStartedAt !== 0 && state.appReleased) {
+      state.holdAccumSec += ((now - state.holdStartedAt) * 0.001) * speed;
+      state.holdStartedAt = 0;
+      t = ((now - state.startTime) * 0.001) * speed - state.holdAccumSec;
+    }
+
+    drawAurora(now * 0.001);
+    renderFrame(t, waveTime);
 
     if (state.pausedAt !== null) return;
 
@@ -1563,6 +1600,10 @@
     if (opts.mascot === 'codex' || opts.mascot === 'cloud') state.mascot = opts.mascot;
     if (typeof opts.fastMode === 'boolean') state.fastMode = opts.fastMode;
     if (FONT_STYLES.includes(opts.fontStyle)) state.fontStyle = opts.fontStyle;
+    state.holdForApp = !!opts.holdForApp;
+    state.appReleased = !state.holdForApp;
+    state.holdStartedAt = 0;
+    state.holdAccumSec = 0;
     const nextName = typeof opts.name === 'string' ? opts.name : state.name;
 
     await ensureSignatureFont(nextName, state.fontStyle);
@@ -1807,6 +1848,9 @@
     dismiss,
     seek,
     openNameEditor,
+    releaseApp() {
+      state.appReleased = true;
+    },
     prefetch(opts = {}) {
       const n = typeof opts.name === 'string' ? opts.name : state.name;
       const fs = FONT_STYLES.includes(opts.fontStyle) ? opts.fontStyle : state.fontStyle;

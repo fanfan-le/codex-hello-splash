@@ -243,9 +243,9 @@
     fill: url(#pearlInkGrad);
   }
   .font-autograph-cjk {
-    font-family: "Long Cang", "Xingkai SC", "STXingkai", "Kaiti SC", cursive;
-    font-weight: 400;
-    font-size: 112px;
+    font-family: "Zen Kurenaido", "LXGW WenKai TC", "Klee One", "PingFang SC", cursive;
+    font-weight: 300;
+    font-size: 108px;
     letter-spacing: 0.06em;
     fill: url(#pearlInkGrad);
   }
@@ -837,9 +837,9 @@
     apple: '字体：苹果极细'
   };
   const CJK_GFONT_MAP = {
-    autograph: { family: 'Long Cang', param: 'Long+Cang' },
-    whisper:   { family: 'Long Cang', param: 'Long+Cang' },
-    cursive:   { family: 'Liu Jian Mao Cao', param: 'Liu+Jian+Mao+Cao' },
+    autograph: { family: 'Zen Kurenaido', params: ['family=Zen+Kurenaido', 'family=LXGW+WenKai+TC:wght@300'] },
+    whisper:   { family: 'Long Cang', params: ['family=Long+Cang'] },
+    cursive:   { family: 'Liu Jian Mao Cao', params: ['family=Liu+Jian+Mao+Cao'] },
     apple:     null
   };
 
@@ -884,7 +884,19 @@
     });
   }
 
-  // Loads only the exact ~6KB WOFF2 subset for the user's CJK characters so startup stays instant & tiny
+  // Google Fonts &text= requires ONE family= per request; load each family cleanly with China mirror fallback
+  async function loadSingleFontParam(param, encChars) {
+    const urls = [
+      `https://fonts.googleapis.com/css2?${param}&text=${encChars}&display=swap`,
+      `https://fonts.loli.net/css2?${param}&text=${encChars}&display=swap`,
+    ];
+    for (const url of urls) {
+      const ok = await loadStylesheet(url, 1800);
+      if (ok) return true;
+    }
+    return false;
+  }
+
   async function ensureSignatureFont(text, styleName) {
     const spec = CJK_GFONT_MAP[styleName];
     if (!spec || !hasCJK(text)) return;
@@ -895,28 +907,19 @@
     if (loadedFontKeys.has(key)) return;
 
     const enc = encodeURIComponent(uniqueChars);
-    const urls = [
-      `https://fonts.googleapis.com/css2?family=${spec.param}&text=${enc}&display=swap`,
-      `https://fonts.loli.net/css2?family=${spec.param}&text=${enc}&display=swap`,
-    ];
-
-    for (const url of urls) {
-      const ok = await loadStylesheet(url, 1600);
-      if (ok) {
-        let loaded = false;
-        try {
-          await Promise.race([
-            document.fonts.load(`112px "${spec.family}"`, uniqueChars),
-            new Promise(r => setTimeout(r, 1600))
-          ]);
-          loaded = document.fonts.check(`112px "${spec.family}"`, uniqueChars);
-        } catch (_) {}
-        loadedFontKeys.add(key);
-        postHostMessage({ type: 'fontStatus', style: styleName, family: spec.family, loaded });
-        return;
-      }
+    const results = await Promise.all(spec.params.map(p => loadSingleFontParam(p, enc)));
+    let loaded = false;
+    if (results.some(Boolean)) {
+      try {
+        await Promise.race([
+          document.fonts.load(`108px "${spec.family}"`, uniqueChars),
+          new Promise(r => setTimeout(r, 1600))
+        ]);
+        loaded = document.fonts.check(`108px "${spec.family}"`, uniqueChars);
+      } catch (_) {}
+      if (loaded) loadedFontKeys.add(key);
     }
-    postHostMessage({ type: 'fontStatus', style: styleName, family: spec.family, loaded: false });
+    postHostMessage({ type: 'fontStatus', style: styleName, family: spec.family, loaded });
   }
 
   // =========================================================================
@@ -1133,7 +1136,7 @@
     const isAutograph = (fs === 'autograph');
     layout.showFlourish = isSigLook;
     layout.tiltDeg = isSigLook ? -2.0 : 0;
-    layout.skewXDeg = isAutograph ? (hasCJK(clean) ? -10.5 : -11.5) : 0;
+    layout.skewXDeg = isAutograph ? (hasCJK(clean) ? -9.5 : -11.5) : 0;
 
     const fullGreet = isFullGreeting(clean);
     let leftEdge = 150;
@@ -1629,7 +1632,22 @@
     resizeAurora();
     resetVisuals();
     syncDockUI();
-    state.rafId = requestAnimationFrame(tick);
+    // Paint Frame 0 at the new resized dimensions and notify native host once layout settles (zero pre-resize flash!)
+    drawAurora(0);
+    renderFrame(0, null);
+    let revealed = false;
+    const kickOff = () => {
+      if (revealed || myToken !== playToken) return;
+      revealed = true;
+      resizeAurora();
+      drawAurora(0);
+      renderFrame(0, null);
+      state.startTime = performance.now();
+      postHostMessage({ type: 'frameReady' });
+      state.rafId = requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(() => requestAnimationFrame(kickOff));
+    setTimeout(kickOff, 110);
   }
 
   function dismiss() {

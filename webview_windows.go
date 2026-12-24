@@ -40,6 +40,7 @@ const (
 	blackBrush           = 4
 	dwmwaWindowCorner    = 33
 	dwmwcpDoNotRound     = 1
+	dwmwcpRound          = 2
 	monitorDefaultToNear = 2
 	dpiAwarePerMonitorV2 = ^uintptr(3) // -4
 )
@@ -181,10 +182,10 @@ func newSplashOverlay(
 	procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
 
 	title, _ := syscall.UTF16PtrFromString("Hello Codex")
-	// WS_EX_LAYERED + LWA_ALPHA=254 keeps WebView2 99.6% opaque visually while ensuring Chromium's
-	// NativeWindowOcclusionTrackerWin NEVER marks the underlying Codex window as OCCLUDED!
+	// Keep WS_EX_LAYERED off so DwmExtendFrameIntoClientArea gives WebView2 true per-pixel alpha
+	// rounded corners & floating Phase-4 handoff without square clipping.
 	hwnd, _, err := procCreateWindowExW.Call(
-		wsExTopmost|wsExToolWindow|wsExLayered,
+		wsExTopmost|wsExToolWindow,
 		uintptr(unsafe.Pointer(className)),
 		uintptr(unsafe.Pointer(title)),
 		wsPopup,
@@ -195,7 +196,6 @@ func newSplashOverlay(
 		return nil, fmt.Errorf("create splash window failed: %w", err)
 	}
 	ov.hwnd = hwnd
-	procSetLayeredWindowAttributes.Call(hwnd, 0, 254, lwaAlpha)
 
 	margins := dwmMargins{-1, -1, -1, -1}
 	procDwmExtendFrameIntoClientArea.Call(hwnd, uintptr(unsafe.Pointer(&margins)))
@@ -280,7 +280,8 @@ func splashWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		return 0
 	case wmAppReleaseApp:
 		if globalOverlay != nil && globalOverlay.chromium != nil && globalOverlay.active {
-			logDebug("releasing splash hold: Codex workspace UI is ready")
+			logDebug("releasing splash hold: raising Codex behind splash & starting cross-fade")
+			raiseCodexBehindSplash(globalOverlay.hwnd)
 			globalOverlay.chromium.Eval(`window.__codexSplash && window.__codexSplash.releaseApp();`)
 		}
 		return 0
@@ -305,6 +306,12 @@ func (ov *splashOverlay) handleWebMessage(raw string) {
 			ov.openNameEditorOnUIThread()
 		} else if ov.pendingPlay {
 			ov.playNowOnUIThread()
+		}
+	case "frameReady":
+		if ov.active && !ov.editing {
+			ov.chromium.Resize()
+			procShowWindow.Call(ov.hwnd, swShowNA)
+			logDebug("frameReady: splash window revealed at full size")
 		}
 	case "finished":
 		logDebug("webview finished reason=" + msg.Reason)
@@ -372,13 +379,14 @@ func (ov *splashOverlay) computeSplashBounds(target *winRect) (bounds winRect, f
 	workW := work.Right - work.Left
 	workH := work.Bottom - work.Top
 
-	// When overlaying a real Codex main window, cover 100% of Codex's exact window bounds edge-to-edge
-	// (WS_EX_LAYERED + LWA_ALPHA=254 ensures Chromium still paints Codex at full speed behind it!).
+	// When overlaying a real Codex main window, match its exact visible DWM bounds with a 1px inset.
+	// That invisible 1px perimeter keeps Chromium's NativeWindowOcclusionTrackerWin from marking Codex
+	// as OCCLUDED, while visually covering Codex edge-to-edge with crisp Windows 11 rounded corners!
 	if target != nil && (target.Right-target.Left) >= 720 && (target.Bottom-target.Top) >= 520 {
-		left := target.Left
-		top := target.Top
-		right := target.Right
-		bottom := target.Bottom
+		left := target.Left + 1
+		top := target.Top + 1
+		right := target.Right - 1
+		bottom := target.Bottom - 1
 		if left < work.Left {
 			left = work.Left
 		}
@@ -438,6 +446,10 @@ func (ov *splashOverlay) openNameEditorOnUIThread() {
 	left := work.Left + (workW-dlgW)/2
 	top := work.Top + (workH-dlgH)/2
 
+	// Reset corner preference for frameless glass dialog
+	cornerPref := uint32(dwmwcpDoNotRound)
+	procDwmSetWindowAttribute.Call(ov.hwnd, dwmwaWindowCorner, uintptr(unsafe.Pointer(&cornerPref)), unsafe.Sizeof(cornerPref))
+
 	procSetWindowPos.Call(
 		ov.hwnd,
 		hwndTopmost,
@@ -493,6 +505,22 @@ func (ov *splashOverlay) playNowOnUIThread() {
 	w := bounds.Right - bounds.Left
 	h := bounds.Bottom - bounds.Top
 
+	// Always keep DWMWCP_DONOTROUND on WS_POPUP DWM glass windows so CSS border-radius renders
+	// crisp rounded corners with zero square DWM drop-shadow halo.
+	cornerPref := uint32(dwmwcpDoNotRound)
+	procDwmSetWindowAttribute.Call(
+		ov.hwnd,
+		dwmwaWindowCorner,
+		uintptr(unsafe.Pointer(&cornerPref)),
+		unsafe.Sizeof(cornerPref),
+	)
+
+	if ov.focusAfter {
+		raiseCodexBehindSplash(ov.hwnd)
+	}
+
+	// Position & resize WHILE STILL HIDDEN (no swpShowWindow!), then let JS paint frame 0 at full size
+	// and reveal cleanly upon "frameReady" (eliminates the tiny top-left pre-resize flash!).
 	procSetWindowPos.Call(
 		ov.hwnd,
 		hwndTopmost,
@@ -500,11 +528,10 @@ func (ov *splashOverlay) playNowOnUIThread() {
 		uintptr(bounds.Top),
 		uintptr(w),
 		uintptr(h),
-		swpNoActivate|swpShowWindow,
+		swpNoActivate,
 	)
 	ov.chromium.Resize()
 	_ = ov.chromium.Show()
-	procShowWindow.Call(ov.hwnd, swShowNA)
 
 	cfg := ov.getSettings()
 	fastJS := "false"
@@ -528,6 +555,13 @@ func (ov *splashOverlay) playNowOnUIThread() {
 		cfg.Mascot, fastJS, string(nameJSON), cfg.FontStyle, holdJS, fitJS,
 	)
 	ov.chromium.Eval(script)
+
+	// Safety reveal fallback in case frameReady message is delayed >300ms
+	time.AfterFunc(320*time.Millisecond, func() {
+		if ov.busyFlag.Load() {
+			procShowWindow.Call(ov.hwnd, swShowNA)
+		}
+	})
 
 	if ov.failsafeTimer != nil {
 		ov.failsafeTimer.Stop()
@@ -594,17 +628,15 @@ func (ov *splashOverlay) hideNowOnUIThread(reason string) {
 	ov.editing = false
 	ov.busyFlag.Store(false)
 
+	if ov.focusAfter && reason != "cancelEdit" {
+		// Focus Codex synchronously on the UI thread (which owns a real Win32 message queue for AttachThreadInput!)
+		// BEFORE hiding our splash so handoff is instantaneous with zero flash of background windows.
+		focusCodexWindow()
+	}
 	if ov.chromium != nil {
 		_ = ov.chromium.Hide()
 	}
 	procShowWindow.Call(ov.hwnd, swHide)
-
-	if ov.focusAfter && reason != "cancelEdit" {
-		go func() {
-			time.Sleep(40 * time.Millisecond)
-			focusCodexWindow()
-		}()
-	}
 	if ov.onFinished != nil {
 		ov.onFinished(reason)
 	}

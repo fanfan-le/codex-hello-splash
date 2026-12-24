@@ -14,7 +14,8 @@ import (
 )
 
 const (
-	dwmwaCloaked = 14
+	dwmwaExtendedFrameBounds = 9
+	dwmwaCloaked             = 14
 )
 
 var (
@@ -31,10 +32,13 @@ var (
 	procGetWindowThreadProcessId = modUser32W.NewProc("GetWindowThreadProcessId")
 	procGetForegroundWindow      = modUser32W.NewProc("GetForegroundWindow")
 	procSetForegroundWindow      = modUser32W.NewProc("SetForegroundWindow")
+	procBringWindowToTop         = modUser32W.NewProc("BringWindowToTop")
+	procAttachThreadInput        = modUser32W.NewProc("AttachThreadInput")
 	procShowWindowW              = modUser32W.NewProc("ShowWindow")
 	procPrintWindow              = modUser32W.NewProc("PrintWindow")
 	procGetDC                    = modUser32W.NewProc("GetDC")
 	procReleaseDC                = modUser32W.NewProc("ReleaseDC")
+	procGetCurrentThreadId       = modKernel32.NewProc("GetCurrentThreadId")
 	procCreateCompatibleDC       = modGdi32.NewProc("CreateCompatibleDC")
 	procDeleteDC                 = modGdi32.NewProc("DeleteDC")
 	procCreateDIBSection         = modGdi32.NewProc("CreateDIBSection")
@@ -207,6 +211,22 @@ func isWindowCloaked(hwnd uintptr) bool {
 	return r == 0 && cloaked != 0
 }
 
+// getVisibleWindowFrame returns the exact visible DWM frame rect (excluding invisible Windows 11 shadow borders).
+func getVisibleWindowFrame(hwnd uintptr) winRect {
+	var rc winRect
+	r, _, _ := procDwmGetWindowAttribute.Call(
+		hwnd,
+		dwmwaExtendedFrameBounds,
+		uintptr(unsafe.Pointer(&rc)),
+		unsafe.Sizeof(rc),
+	)
+	if r == 0 && (rc.Right-rc.Left) > 0 && (rc.Bottom-rc.Top) > 0 {
+		return rc
+	}
+	procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
+	return rc
+}
+
 // isMainCodexAppWindow filters out Codex tray popovers, quick bars, and untitled companion
 // windows so only the genuine top-level main Codex workspace window triggers the splash.
 func isMainCodexAppWindow(hwnd uintptr) bool {
@@ -301,8 +321,7 @@ func findCodexMainWindow() (info codexWindowInfo, visible bool, minimized bool) 
 			return 1
 		}
 
-		var rc winRect
-		procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
+		rc := getVisibleWindowFrame(hwnd)
 		w := rc.Right - rc.Left
 		h := rc.Bottom - rc.Top
 		if w >= 720 && h >= 520 {
@@ -327,7 +346,50 @@ func launchCodex(aumid string) {
 	_ = cmd.Start()
 }
 
-// focusCodexWindow restores and brings Codex to foreground after splash finishes.
+// raiseCodexBehindSplash lifts Codex above all other normal apps directly underneath our topmost splash
+// using AttachThreadInput on the UI thread so Windows foreground lock never blocks raising Codex!
+func raiseCodexBehindSplash(splashHWND uintptr) {
+	info, visible, minimized := findCodexMainWindow()
+	if !visible && !minimized {
+		return
+	}
+	if minimized {
+		const swRestore = 9
+		procShowWindowW.Call(info.HWND, swRestore)
+	}
+	const (
+		hwndNoTopmost = ^uintptr(1) // -2
+		swpNoMove     = 0x0002
+		swpNoSize     = 0x0001
+	)
+	fg, _, _ := procGetForegroundWindow.Call()
+	var fgTid, targetTid uintptr
+	if fg != 0 {
+		fgTid, _, _ = procGetWindowThreadProcessId.Call(fg, 0)
+	}
+	targetTid, _, _ = procGetWindowThreadProcessId.Call(info.HWND, 0)
+	curTid, _, _ := procGetCurrentThreadId.Call()
+
+	if fgTid != 0 && fgTid != curTid {
+		procAttachThreadInput.Call(curTid, fgTid, 1)
+		defer procAttachThreadInput.Call(curTid, fgTid, 0)
+	}
+	if targetTid != 0 && targetTid != curTid && targetTid != fgTid {
+		procAttachThreadInput.Call(curTid, targetTid, 1)
+		defer procAttachThreadInput.Call(curTid, targetTid, 0)
+	}
+
+	procSetWindowPos.Call(info.HWND, hwndTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize)
+	procSetWindowPos.Call(info.HWND, hwndNoTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize)
+	procBringWindowToTop.Call(info.HWND)
+	procSetForegroundWindow.Call(info.HWND)
+	if splashHWND != 0 {
+		procSetWindowPos.Call(splashHWND, hwndTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
+	}
+}
+
+// focusCodexWindow reliably brings Codex to foreground even from a background tray process
+// by temporarily attaching thread input with the current foreground window.
 func focusCodexWindow() {
 	info, visible, minimized := findCodexMainWindow()
 	if !visible && !minimized {
@@ -337,6 +399,33 @@ func focusCodexWindow() {
 		const swRestore = 9
 		procShowWindowW.Call(info.HWND, swRestore)
 	}
+
+	const (
+		hwndNoTopmost = ^uintptr(1) // -2
+		swpNoMove     = 0x0002
+		swpNoSize     = 0x0001
+	)
+
+	fg, _, _ := procGetForegroundWindow.Call()
+	var fgTid, targetTid uintptr
+	if fg != 0 {
+		fgTid, _, _ = procGetWindowThreadProcessId.Call(fg, 0)
+	}
+	targetTid, _, _ = procGetWindowThreadProcessId.Call(info.HWND, 0)
+	curTid, _, _ := procGetCurrentThreadId.Call()
+
+	if fgTid != 0 && fgTid != curTid {
+		procAttachThreadInput.Call(curTid, fgTid, 1)
+		defer procAttachThreadInput.Call(curTid, fgTid, 0)
+	}
+	if targetTid != 0 && targetTid != curTid && targetTid != fgTid {
+		procAttachThreadInput.Call(curTid, targetTid, 1)
+		defer procAttachThreadInput.Call(curTid, targetTid, 0)
+	}
+
+	procSetWindowPos.Call(info.HWND, hwndTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize)
+	procSetWindowPos.Call(info.HWND, hwndNoTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize)
+	procBringWindowToTop.Call(info.HWND)
 	procSetForegroundWindow.Call(info.HWND)
 }
 

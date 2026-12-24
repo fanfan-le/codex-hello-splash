@@ -334,6 +334,12 @@ func (ov *splashOverlay) handleWebMessage(raw string) {
 }
 
 func (ov *splashOverlay) requestPlay(targetRect *winRect, focusCodexAfter bool) {
+	if ov.hwnd == 0 {
+		return
+	}
+	// Mark busy immediately on the caller goroutine so the watcher never re-triggers
+	// before wmAppPlaySplash is dequeued by the Win32 UI thread.
+	ov.busyFlag.Store(true)
 	if targetRect != nil {
 		cp := *targetRect
 		ov.pendingRect = &cp
@@ -347,6 +353,10 @@ func (ov *splashOverlay) requestPlay(targetRect *winRect, focusCodexAfter bool) 
 }
 
 func (ov *splashOverlay) requestEditName() {
+	if ov.hwnd == 0 {
+		return
+	}
+	ov.busyFlag.Store(true)
 	ov.pendingEdit = true
 	ov.pendingPlay = false
 	procPostMessageW.Call(ov.hwnd, wmAppEditName, 0, 0)
@@ -486,6 +496,7 @@ func (ov *splashOverlay) prefetchCurrentFont() {
 
 func (ov *splashOverlay) playNowOnUIThread() {
 	if ov.chromium == nil {
+		ov.busyFlag.Store(false)
 		return
 	}
 	if !ov.ready {
@@ -633,11 +644,13 @@ func (ov *splashOverlay) hideNowOnUIThread(reason string) {
 		ov.failsafeTimer = nil
 	}
 	if !ov.active && !ov.editing {
+		ov.busyFlag.Store(false)
 		return
 	}
+	// Keep ov.busyFlag == true throughout focusCodexWindow(), Hide(), and onFinished()
+	// so the background watcher never sees transient HWND_TOPMOST states or races suppressNext().
 	ov.active = false
 	ov.editing = false
-	ov.busyFlag.Store(false)
 
 	if ov.focusAfter && reason != "cancelEdit" {
 		// Focus Codex synchronously on the UI thread (which owns a real Win32 message queue for AttachThreadInput!)
@@ -651,4 +664,5 @@ func (ov *splashOverlay) hideNowOnUIThread(reason string) {
 	if ov.onFinished != nil {
 		ov.onFinished(reason)
 	}
+	ov.busyFlag.Store(false)
 }

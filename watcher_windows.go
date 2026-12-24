@@ -505,11 +505,66 @@ func (w *codexWatcher) tryFire(rect winRect) {
 	}
 }
 
+// codexPresenceTracker debounces Codex window presence so transient 1-2 tick glitches
+// (e.g., HWND_TOPMOST focus toggles, DWM cloaking, or Electron window repaints) never
+// falsely reset presence and trigger duplicate splash playback.
+type codexPresenceTracker struct {
+	wasPresent         bool
+	absentTicks        int
+	wasBusy            bool
+	absentThreshold    int
+}
+
+func newCodexPresenceTracker(initialPresent bool) *codexPresenceTracker {
+	return &codexPresenceTracker{
+		wasPresent:      initialPresent,
+		absentThreshold: 4, // 4 * 220ms = 880ms genuine absence required before treating next show as reopen
+	}
+}
+
+// step advances the state machine by one tick and returns true only on a genuine launch/reopen.
+func (t *codexPresenceTracker) step(overlayBusy bool, visible bool, minimized bool) bool {
+	if overlayBusy {
+		t.wasBusy = true
+		t.absentTicks = 0
+		return false
+	}
+
+	nowPresent := visible || minimized
+
+	// Right after an overlay finishes hiding, resync presence directly without triggering.
+	if t.wasBusy {
+		t.wasBusy = false
+		t.wasPresent = nowPresent
+		t.absentTicks = 0
+		return false
+	}
+
+	if nowPresent {
+		t.absentTicks = 0
+		if visible && !t.wasPresent {
+			t.wasPresent = true
+			return true
+		}
+		t.wasPresent = true
+		return false
+	}
+
+	// Only clear wasPresent after Codex has stayed genuinely absent for >= absentThreshold ticks.
+	if t.wasPresent {
+		t.absentTicks++
+		if t.absentTicks >= t.absentThreshold {
+			t.wasPresent = false
+		}
+	}
+	return false
+}
+
 func (w *codexWatcher) loop() {
 	// Track whether a Codex window is already open or minimized so plain window switching
 	// or minimizing/restoring does NOT re-trigger. Only real launch or close-to-tray reopen fires!
 	_, initVisible, initMinimized := findCodexMainWindow()
-	wasPresent := initVisible || initMinimized
+	tracker := newCodexPresenceTracker(initVisible || initMinimized)
 	_, wasForeground := isForegroundCodex()
 	awaySince := time.Time{}
 	if !wasForeground {
@@ -524,19 +579,19 @@ func (w *codexWatcher) loop() {
 		case <-w.stopCh:
 			return
 		case <-ticker.C:
-			if w.isOverlayBusy != nil && w.isOverlayBusy() {
+			busy := w.isOverlayBusy != nil && w.isOverlayBusy()
+			if busy {
+				tracker.step(true, false, false)
 				continue
 			}
 
 			info, visible, minimized := findCodexMainWindow()
-			nowPresent := visible || minimized
 			fgInfo, isFg := isForegroundCodex()
 
 			// 1) Trigger ONLY on real Codex launch or reopen after being closed (not on taskbar minimize/restore).
-			if visible && !wasPresent {
+			if tracker.step(false, visible, minimized) {
 				logDebug("watcher detected Codex launch/reopen")
 				w.tryFire(info.Rect)
-				wasPresent = true
 				wasForeground = isFg
 				if isFg {
 					awaySince = time.Time{}
@@ -557,7 +612,6 @@ func (w *codexWatcher) loop() {
 				awaySince = time.Now()
 			}
 
-			wasPresent = nowPresent
 			wasForeground = isFg
 		}
 	}

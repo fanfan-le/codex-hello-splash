@@ -24,12 +24,31 @@ struct SplashSettings: Codable {
         return String(trimmed.prefix(20))
     }
 
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = SplashSettings()
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? defaults.name
+        fontStyle = try c.decodeIfPresent(String.self, forKey: .fontStyle) ?? defaults.fontStyle
+        mascot = try c.decodeIfPresent(String.self, forKey: .mascot) ?? defaults.mascot
+        fastMode = try c.decodeIfPresent(Bool.self, forKey: .fastMode) ?? defaults.fastMode
+        triggerOnFocus = try c.decodeIfPresent(Bool.self, forKey: .triggerOnFocus) ?? defaults.triggerOnFocus
+        targetBundleIds = try c.decodeIfPresent([String].self, forKey: .targetBundleIds) ?? defaults.targetBundleIds
+        targetAppNames = try c.decodeIfPresent([String].self, forKey: .targetAppNames) ?? defaults.targetAppNames
+    }
+
     var formattedGreeting: String {
         let clean = Self.sanitizeName(name)
         if clean.isEmpty { return "hello!" }
         let lower = clean.lowercased()
-        let prefixes = ["你好", "您好", "哈喽", "嗨", "早安", "早上好", "下午好", "晚上好", "欢迎", "hello", "hi ", "hey ", "welcome"]
-        if prefixes.contains(where: { lower.hasPrefix($0) }) {
+        let cjkPrefixes = ["你好", "您好", "哈喽", "嗨", "早安", "早上好", "下午好", "晚上好", "欢迎"]
+        let isCJKGreeting = cjkPrefixes.contains(where: { lower.hasPrefix($0) })
+        let isLatinGreeting = lower.range(
+            of: #"^(hello|hi|hey|welcome)\b"#,
+            options: .regularExpression
+        ) != nil
+        if isCJKGreeting || isLatinGreeting {
             return (clean.hasSuffix("!") || clean.hasSuffix("！")) ? clean : "\(clean)！"
         }
         return "hello \(clean)!"
@@ -103,6 +122,11 @@ enum LaunchAgentManager {
 final class SplashPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+    var onCancelKey: (() -> Void)?
+
+    override func cancelOperation(_ sender: Any?) {
+        onCancelKey?()
+    }
 }
 
 final class SplashOverlayController: NSObject, WKScriptMessageHandler {
@@ -110,7 +134,10 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler {
     private let webView: WKWebView
     private var isReady = false
     private var pendingPlay = false
+    private var playSeq: UInt64 = 0
+    private var revealedForSeq: UInt64 = 0
     private(set) var isActive = false
+    private var revealFallbackWorkItem: DispatchWorkItem?
     private var failsafeWorkItem: DispatchWorkItem?
     private let getSettings: () -> SplashSettings
     private let onFinished: () -> Void
@@ -147,6 +174,9 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler {
 
         userContent.add(self, name: "codexSplash")
         panel.contentView = webView
+        panel.onCancelKey = { [weak self] in
+            self?.webView.evaluateJavaScript("window.__codexSplash && window.__codexSplash.dismiss();", completionHandler: nil)
+        }
 
         loadSplashDocument()
     }
@@ -183,14 +213,17 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler {
             pendingPlay = true
             return
         }
+        guard let screen = targetScreen() else {
+            return
+        }
         pendingPlay = false
         isActive = true
+        playSeq &+= 1
+        let currentSeq = playSeq
 
-        let screen = targetScreen()
         let frame = computeCardFrame(on: screen)
-        panel.setFrame(frame, display: true)
+        panel.setFrame(frame, display: false)
         webView.frame = NSRect(origin: .zero, size: frame.size)
-        panel.orderFrontRegardless()
 
         let cfg = getSettings()
         let fastJS = cfg.fastMode ? "true" : "false"
@@ -200,6 +233,15 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler {
         let js = "window.__codexSplash && window.__codexSplash.play({ mascot: '\(mascotJS)', fastMode: \(fastJS), name: \(nameJS), fontStyle: '\(fontJS)' });"
         webView.evaluateJavaScript(js, completionHandler: nil)
 
+        // Wait for JS "frameReady" before revealing so stale/unresized frames never flash,
+        // with a 320ms safety fallback matching the Windows overlay.
+        revealFallbackWorkItem?.cancel()
+        let revealItem = DispatchWorkItem { [weak self] in
+            self?.revealOnMain(for: currentSeq)
+        }
+        revealFallbackWorkItem = revealItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.32, execute: revealItem)
+
         failsafeWorkItem?.cancel()
         let item = DispatchWorkItem { [weak self] in
             self?.hideOnMain()
@@ -208,7 +250,18 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler {
         DispatchQueue.main.asyncAfter(deadline: .now() + 9.5, execute: item)
     }
 
+    private func revealOnMain(for seq: UInt64) {
+        revealFallbackWorkItem?.cancel()
+        revealFallbackWorkItem = nil
+        guard isActive, seq == playSeq, revealedForSeq != seq else { return }
+        revealedForSeq = seq
+        panel.orderFrontRegardless()
+        panel.makeKey()
+    }
+
     private func hideOnMain() {
+        revealFallbackWorkItem?.cancel()
+        revealFallbackWorkItem = nil
         failsafeWorkItem?.cancel()
         failsafeWorkItem = nil
         guard isActive else { return }
@@ -217,12 +270,12 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler {
         onFinished()
     }
 
-    private func targetScreen() -> NSScreen {
+    private func targetScreen() -> NSScreen? {
         let mouse = NSEvent.mouseLocation
         for screen in NSScreen.screens where screen.frame.contains(mouse) {
             return screen
         }
-        return NSScreen.main ?? NSScreen.screens.first!
+        return NSScreen.main ?? NSScreen.screens.first
     }
 
     private func computeCardFrame(on screen: NSScreen) -> NSRect {
@@ -252,6 +305,8 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler {
             if pendingPlay {
                 playOnMain()
             }
+        case "frameReady":
+            revealOnMain(for: playSeq)
         case "finished":
             hideOnMain()
         default:
@@ -270,6 +325,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var suppressUntil = Date.distantPast
     private var lastAutoTrigger = Date.distantPast
     private var codexAwaySince: Date? = Date().addingTimeInterval(-15)
+    private var codexHadVisibleWindow = false
     private var isPreviewOnly = false
     private var focusCodexOnFinish = false
 
@@ -320,6 +376,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
 
         if !isPreviewOnly {
+            if let bid = Bundle.main.bundleIdentifier {
+                let selfPID = ProcessInfo.processInfo.processIdentifier
+                let others = NSRunningApplication.runningApplications(withBundleIdentifier: bid)
+                    .filter { $0.processIdentifier != selfPID && !$0.isTerminated }
+                if !others.isEmpty {
+                    NSApp.terminate(nil)
+                    return
+                }
+            }
+            codexHadVisibleWindow = hasVisibleCodexWindow()
             setupStatusItem()
             observeCodexLifecycle()
         }
@@ -452,6 +518,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             name: NSWorkspace.didDeactivateApplicationNotification,
             object: nil
         )
+        nc.addObserver(
+            self,
+            selector: #selector(onWorkspaceAppTerminated(_:)),
+            name: NSWorkspace.didTerminateApplicationNotification,
+            object: nil
+        )
+    }
+
+    // Check layer-0 normal window existence without reading kCGWindowName (no Screen Recording TCC needed).
+    private func hasVisibleWindow(for pid: pid_t) -> Bool {
+        let opts: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+        guard let list = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) as? [[String: Any]] else {
+            return false
+        }
+        for info in list {
+            guard (info[kCGWindowOwnerPID as String] as? Int32) == pid,
+                  (info[kCGWindowLayer as String] as? Int) == 0,
+                  let bounds = info[kCGWindowBounds as String] as? [String: Any],
+                  let w = bounds["Width"] as? Double,
+                  let h = bounds["Height"] as? Double,
+                  w >= 260, h >= 200 else {
+                continue
+            }
+            return true
+        }
+        return false
+    }
+
+    private func hasVisibleCodexWindow() -> Bool {
+        return NSWorkspace.shared.runningApplications.contains {
+            isCodexApp($0) && hasVisibleWindow(for: $0.processIdentifier)
+        }
     }
 
     private func isCodexApp(_ app: NSRunningApplication) -> Bool {
@@ -488,6 +586,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         codexAwaySince = nil
+        codexHadVisibleWindow = true
         triggerSplashIfAllowed()
     }
 
@@ -498,6 +597,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let away = codexAwaySince
         codexAwaySince = nil
+        let hadWindow = codexHadVisibleWindow
+        let pid = running.processIdentifier
+
+        if !hadWindow {
+            // Handle macOS Dock reopen after closing the last Codex window with red X (process stayed alive).
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                guard let self = self else { return }
+                if self.hasVisibleWindow(for: pid) {
+                    self.codexHadVisibleWindow = true
+                    self.triggerSplashIfAllowed()
+                }
+            }
+            return
+        }
+
+        codexHadVisibleWindow = hasVisibleWindow(for: pid)
         if settings.triggerOnFocus, let since = away, Date().timeIntervalSince(since) >= 8.0 {
             triggerSplashIfAllowed()
         }
@@ -508,6 +623,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
               isCodexApp(running) else {
             return
         }
+        codexAwaySince = Date()
+        codexHadVisibleWindow = hasVisibleWindow(for: running.processIdentifier)
+    }
+
+    @objc private func onWorkspaceAppTerminated(_ note: Notification) {
+        guard let running = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              isCodexApp(running) else {
+            return
+        }
+        codexHadVisibleWindow = false
         codexAwaySince = Date()
     }
 
@@ -566,7 +691,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func onEditName() {
         suppressUntil = Date().addingTimeInterval(30.0)
-        NSApp.activate(ignoringOtherApps: true)
+        if #available(macOS 14.0, *) {
+            NSApp.activate()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
 
         let alert = NSAlert()
         alert.messageText = "自定义开屏名称"

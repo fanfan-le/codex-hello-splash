@@ -1098,7 +1098,7 @@
   function isFullGreeting(str) {
     const s = (str || '').trim();
     if (!s) return false;
-    return /^(你好|您好|哈喽|嗨|早安|早上好|下午好|晚上好|欢迎|hello|hi|hey|welcome)/i.test(s);
+    return /^(你好|您好|哈喽|嗨|早安|早上好|下午好|晚上好|欢迎|hello\b|hi\b|hey\b|welcome\b)/i.test(s);
   }
 
   function formatPhrase(name) {
@@ -1866,7 +1866,7 @@
     btnSpeed.textContent = state.fastMode ? '快速' : '正常';
     btnSpeed.classList.toggle('active', state.fastMode);
     if (btnFontStyle) {
-      btnFontStyle.textContent = FONT_LABELS[state.fontStyle] || FONT_LABELS.signature;
+      btnFontStyle.textContent = FONT_LABELS[state.fontStyle] || FONT_LABELS.autograph;
     }
   }
 

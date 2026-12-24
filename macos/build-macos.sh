@@ -4,9 +4,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 DIST_DIR="$ROOT_DIR/dist"
-APP_NAME="Hello Huahai Codex.app"
+APP_NAME="Hello Codex.app"
 APP_DIR="$DIST_DIR/$APP_NAME"
-BIN_NAME="HelloHuahaiCodex"
+BIN_NAME="HelloCodex"
 
 UNIVERSAL=false
 MAKE_ZIP=false
@@ -64,13 +64,13 @@ codesign --force --deep --sign - "$APP_DIR" >/dev/null 2>&1 || true
 echo "Built: $APP_DIR"
 
 if [ "$MAKE_ZIP" = true ]; then
-  ZIP_PATH="$DIST_DIR/Hello-Huahai-Codex-macOS.zip"
+  ZIP_PATH="$DIST_DIR/Hello-Codex-macOS.zip"
   rm -f "$ZIP_PATH"
   STAGE="$DIST_DIR/macos-stage"
   rm -rf "$STAGE"
   mkdir -p "$STAGE"
   cp -R "$APP_DIR" "$STAGE/$APP_NAME"
-  cp "$ROOT_DIR/Hello-Huahai-Preview.html" "$STAGE/Hello-Huahai-Preview.html"
+  cp "$ROOT_DIR/Hello-Codex-Preview.html" "$STAGE/Hello-Codex-Preview.html"
   cp "$ROOT_DIR/README.md" "$STAGE/README.md"
   (cd "$STAGE" && ditto -c -k --sequesterRsrc . "$ZIP_PATH")
   rm -rf "$STAGE"

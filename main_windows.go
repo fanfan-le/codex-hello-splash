@@ -24,8 +24,8 @@ var embeddedSplashHTML string
 var embeddedIconICO []byte
 
 const (
-	trayClassName = "HelloHuahaiCodexTrayWindow"
-	mutexName     = `Local\HelloHuahaiCodexSingleInstance`
+	trayClassName = "HelloCodexSplashTrayWindow"
+	mutexName     = `Local\HelloCodexSplashSingleInstance`
 
 	wmLButtonUp     = 0x0202
 	wmLButtonDblClk = 0x0203

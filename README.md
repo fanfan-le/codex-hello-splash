@@ -1,63 +1,92 @@
-# hello 花海！ — Codex 双端开屏动画助手（Windows & macOS）
+# Hello Codex — 苹果风 Codex 双端开屏启动动画助手（Windows & macOS）
 
 <p align="center">
-  <img src="assets/icon.png" width="110" alt="Hello 花海 Codex Icon" />
+  <img src="assets/icon.png" width="110" alt="Hello Codex Icon" />
 </p>
 
-一款独立运行的 **Windows 托盘 / macOS 菜单栏**开屏动画小助手，**不修改原版 Codex 客户端任何文件**。每次打开 Codex 时，弹出无边框圆角极光毛玻璃开屏动画：
+一款独立运行的 **Windows 系统托盘 / macOS 菜单栏**开屏启动动画小助手，**不修改原版 Codex 客户端任何文件**。每次打开或切回 Codex 时，弹出参考 Apple 初始化「Hello」风格的无边框圆角极光毛玻璃开屏动画：
 
-1. **极光毛玻璃背景**：薄荷青、薰衣草紫、暖香槟蜜桃斜向高光与皇家钴蓝四区流动极光 + 抗色带细颗粒质感。
-2. **真笔锋逐笔书写 & 自由自定义名称**：默认展示 `hello 花海！`（连笔英文 `hello` + 真实华文行楷逐笔 `花海`），同时支持在托盘菜单 / 菜单栏 / 预览页中**一键改为任意中文、英文或中英混排名称**（甚至留空仅显示 `hello！`），自动适配书法字体、动态居中缩放并精准衔接感叹号流光！
-3. **感叹号流光变形**：感叹号化作星芒流光描边，凝结为 3D 质感中心徽标并滑入居中，附带彩色光点眨眼互动。
-4. **双图案一键切换**：
-   - **Codex 3D 徽标**（默认）：还原官方六瓣冰晶蓝白毛玻璃云朵 + 深海蓝圆角 `>` 符号；
-   - **3D 透明小云朵**：还原经典 3D 珍珠白半透明小云朵 + 黑色胶囊大眼与彩色光点眨眼。
-5. **丝滑交接与手势跳过**：支持点击、向上轻扫、滚轮上滑或按 `Space` / `Enter` / `Esc` 提前进入；结束时极光卡片先淡出、中心 3D 徽标短暂停留后无缝显露 Codex 主界面。
+1. **苹果初始化「Hello」纤细字体**：内置开源单线优雅连笔手写体（`Sacramento`，离线内嵌双端一致）搭配中文极细体（`PingFang SC Ultralight` / `等线 Light`），支持**自由自定义任意中英文名称**（默认 `hello codex!`，亦可留空仅显示 `hello!`）。
+2. **四区流动极光毛玻璃背景**：薄荷青、薰衣草紫、暖香槟蜜桃斜向高光与皇家钴蓝平滑融合 + 抗色带细颗粒质感。
+3. **感叹号流光变形 & 双 3D 图案一键切换**：
+   - **Codex 3D 徽标（默认）**：六瓣冰晶蓝白毛玻璃云朵 + 深海蓝圆角 `>`；
+   - **3D 透明小云朵**：3D 珍珠白半透明小云朵 + 黑色胶囊大眼与彩色光点眨眼。
+4. **智能触发 & 丝滑交接**：支持**冷启动、托盘重开、任务栏最小化还原**及可选的**离开 ≥ 8 秒后切回 Codex 前台自动触发**；支持点按、向上轻扫、滚轮上滑或按 `Space` / `Enter` / `Esc` 随时跳过。
+
+---
+
+## 🤖 使用 AI Agent 一键安装（推荐提示词）
+
+如果你正在使用 **Codex / Antigravity / Claude Code / Cursor** 等 AI Agent，**直接复制下面任意一段提示词发给它**，Agent 会自动按 [AGENT_INSTALL.md](AGENT_INSTALL.md) 适配你的 Windows 或 macOS 系统完成安装和自定义配置：
+
+### 1. 一键安装并自定义你的专属名称
+
+```text
+请帮我从 GitHub 仓库 https://github.com/fanfan-le/codex-hello-splash 安装 Codex 开屏启动动画助手（遵循仓库内 AGENT_INSTALL.md 指引，不要修改原版 Codex 程序）：
+1. 根据我当前系统（Windows 或 macOS）下载最新 Release 安装包或本地编译安装；
+2. 把开屏名称自定义为「你的名字」（改成你想显示的中文/英文名，或填“仅 hello!”）；
+3. 中心 3D 图案设为「Codex 3D 徽标」（或改成「3D 透明小云朵」）；
+4. 开启随系统开机自启，启动到系统托盘/菜单栏，并帮我运行一次预览验证效果。
+```
+
+### 2. 已安装后，让 Agent 帮你改名或升级到最新版
+
+```text
+请帮我把本机已安装的 Codex 开屏启动动画助手（https://github.com/fanfan-le/codex-hello-splash）更新到最新版本，并将开屏名称修改为「新名字」，重启托盘助手后预览一次。
+```
+
+### 3. 一键彻底卸载提示词
+
+```text
+请参照 https://github.com/fanfan-le/codex-hello-splash 的 AGENT_INSTALL.md 卸载指引，帮我彻底停止并清理本机的 Hello Codex 开屏启动动画助手、开机自启项与配置文件（保留原版 Codex 不动）。
+```
 
 ---
 
 ## 快速体验（网页独立预览）
 
-直接双击打开根目录的 **`Hello-Huahai-Preview.html`**，即可在浏览器中即时预览、切换 **Codex 3D 徽标 / 3D 透明小云朵**、切换播放速度及悬浮卡片/全屏模式。
+直接双击打开根目录的 **`Hello-Codex-Preview.html`**，即可在浏览器中即时体验：
+- 点击顶部悬浮栏 **`✎ 改名称`** 随时输入任意中英文名称；
+- 一键切换 **Codex 3D 徽标 / 3D 透明小云朵**、**正常 / 快速**、**悬浮卡片 / 全屏**。
 
 ---
 
-## 安装与使用
+## 手动安装与源码编译
 
-### Windows（Windows 10 / 11，需已安装系统自带 Edge WebView2 Runtime）
+### Windows（Windows 10 / 11，需系统自带 Edge WebView2 Runtime）
 
-1. 从 [GitHub Releases](../../releases) 下载 `Hello-Huahai-Codex-Windows.zip` 并解压（或直接运行本地编译脚本）。
-2. 双击运行 **`Hello-Huahai-Codex.exe`**（首次启动会播放一次欢迎预览并常驻右下角系统托盘）。
-3. 以后照常从开始菜单、桌面或任务栏点击 **OpenAI Codex**（包括冷启动、从托盘重开、从任务栏最小化还原、以及离开 8 秒后切回 Codex 前台），都会自动触发开屏动画。
+1. 从 [GitHub Releases](../../releases) 下载 `Hello-Codex-Windows.zip` 并解压。
+2. 双击运行 **`Hello-Codex.exe`**（首次启动播放一次预览并常驻右下角系统托盘）。
+3. 以后照常打开、还原或切回 **OpenAI Codex**，即可自动播放开屏动画。
 4. 右键托盘小图标可随时操作：
    - **打开 Codex（带开屏动画）**
    - **重新预览动画**
-   - **自定义名称（当前：xxx）...**（弹出毛玻璃改名窗，支持中文输入法实时预览与一键预设）
+   - **自定义名称（当前：xxx）...**（弹出毛玻璃改名窗，支持中文输入法与实时预览）
    - **图案：Codex 3D 徽标 / 3D 透明小云朵**
    - **快速播放模式**（1.45×）
-   - **切回 Codex 前台时也触发**（离开 Codex ≥ 8 秒后再次切回自动播放，可按需开关）
+   - **切回 Codex 前台时也触发**（离开 Codex ≥ 8 秒后切回触发，可按需开关）
    - **随 Windows 开机自启**
 
-> 命令行参数：`--preview`（单次预览后退出）、`--launch`（立即启动 Codex 并播放）、`--background`（静默驻留托盘）、`--name "你的名字"`、`--mascot codex|cloud`、`--fast`。
+> 命令行参数：`--preview`（单次预览后退出）、`--launch`（启动 Codex 并播放）、`--background`（静默驻留托盘）、`--name "你的名字"`、`--mascot codex|cloud`、`--fast`。
 
 #### Windows 本地源码编译
 
 ```powershell
 # 需 Go 1.22+（纯 Go 零 CGO 编译，单文件免外部 DLL）
 ./build-windows.ps1 -Zip
-# 产物位于 dist/Hello-Huahai-Codex.exe 与 dist/Hello-Huahai-Codex-Windows.zip
+# 产物位于 dist/Hello-Codex.exe 与 dist/Hello-Codex-Windows.zip
 ```
 
 ---
 
 ### macOS（macOS 13+，Apple Silicon + Intel 双架构 Universal Binary）
 
-1. 从 [GitHub Releases](../../releases) 下载 `Hello-Huahai-Codex-macOS.zip` 并解压。
-2. 将 **`Hello Huahai Codex.app`** 拖入「应用程序」文件夹。
-3. 双击运行，点击顶部菜单栏小云朵图标，选择 **「打开 Codex（带开屏动画）」**。
-4. 以后照常点击原来的 Codex 图标启动或切回，即可自动播放开屏动画；菜单栏同样支持**自定义名称**、切换图案、快速播放、切回前台触发、重新预览与随 Mac 登录启动。
+1. 从 [GitHub Releases](../../releases) 下载 `Hello-Codex-macOS.zip` 并解压。
+2. 将 **`Hello Codex.app`** 拖入「应用程序」文件夹。
+3. 双击运行，点击顶部菜单栏小云朵图标，选择 **「自定义名称…」** 或 **「打开 Codex（带开屏动画）」**。
+4. 以后照常打开或切回 Codex 即可自动触发开屏动画。
 
-> 说明：本工具未购买 Apple 开发者公证签名，首次在 macOS 打开若提示“无法验证开发者”，请在「系统设置 → 隐私与安全性」点击「仍要打开」，或在终端执行 `xattr -cr "/Applications/Hello Huahai Codex.app"`。
+> 说明：本工具未购买 Apple 开发者公证签名，首次在 macOS 打开若提示“无法验证开发者”，请在「系统设置 → 隐私与安全性」点击「仍要打开」，或在终端执行 `xattr -cr "/Applications/Hello Codex.app"`。
 
 #### macOS 本地源码编译
 
@@ -77,15 +106,16 @@ chmod +x macos/build-macos.sh
 ## 项目结构
 
 ```text
-codex-hello-huahai/
+codex-hello-splash/
 ├── assets/
-│   ├── splash.html            # 双端共用单源开屏动画（Windows go:embed & macOS Bundle）
+│   ├── splash.html            # 双端共用单源开屏动画（内嵌 Apple Hello 风格手写字体）
 │   ├── icon.ico               # Windows 多尺寸托盘图标
 │   └── icon.png               # 512×512 透明源图标（macOS 自动生成 .icns）
-├── Hello-Huahai-Preview.html  # 开箱即看的独立浏览器预览页
+├── Hello-Codex-Preview.html   # 开箱即看的独立浏览器预览页
+├── AGENT_INSTALL.md           # 供 AI Agent 自动执行的双端标准安装/卸载指引
 ├── main_windows.go            # Windows 托盘常驻、单实例锁与右键菜单
-├── webview_windows.go         # Windows DWM 透明无边框预热 WebView2 悬浮窗
-├── watcher_windows.go         # OpenAI.Codex 窗口启动监听与 AUMID 启动器
+├── webview_windows.go         # Windows DWM 透明无边框预热 WebView2 悬浮窗 & 毛玻璃改名窗
+├── watcher_windows.go         # OpenAI.Codex 冷启动/还原/切回前台智能监听
 ├── settings_windows.go        # 配置持久化与开机自启注册表管理
 ├── build-windows.ps1          # Windows 一键编译打包脚本
 ├── macos/

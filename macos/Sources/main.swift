@@ -4,7 +4,7 @@ import WebKit
 // MARK: - Persistent Settings
 
 struct SplashSettings: Codable {
-    var name: String = "花海"       // custom greeting name shown after "hello " (empty => "hello!")
+    var name: String = "codex"      // custom greeting name shown after "hello " (empty => "hello!")
     var mascot: String = "codex"    // "codex" or "cloud"
     var fastMode: Bool = false
     var triggerOnFocus: Bool = true // also trigger when returning to Codex after >= 8s in another app
@@ -14,7 +14,7 @@ struct SplashSettings: Codable {
     private static var fileURL: URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         return appSupport
-            .appendingPathComponent("HelloHuahaiCodex", isDirectory: true)
+            .appendingPathComponent("HelloCodexSplash", isDirectory: true)
             .appendingPathComponent("settings.json")
     }
 
@@ -53,7 +53,7 @@ struct SplashSettings: Codable {
 // MARK: - LaunchAgent Auto-Start Helper
 
 enum LaunchAgentManager {
-    private static let label = "com.huahai.codex-splash"
+    private static let label = "com.codex.hello-splash"
 
     private static var plistURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
@@ -530,7 +530,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
         input.stringValue = settings.name
-        input.placeholderString = "例如：花海、codex、yuan、星河"
+        input.placeholderString = "例如：codex、yuan、星河、你的名字"
         alert.accessoryView = input
         alert.window.initialFirstResponder = input
 

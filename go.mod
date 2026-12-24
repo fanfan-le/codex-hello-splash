@@ -1,4 +1,4 @@
-module codex-hello-huahai
+module codex-hello-splash
 
 go 1.26.0
 

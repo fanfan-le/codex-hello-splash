@@ -161,7 +161,7 @@ func newSplashOverlay(
 	globalOverlay = ov
 
 	hInst, _, _ := procGetModuleHandleW.Call(0)
-	className, _ := syscall.UTF16PtrFromString("HelloHuahaiSplashWindow")
+	className, _ := syscall.UTF16PtrFromString("HelloCodexSplashWindow")
 
 	wc := wndClassExW{
 		Size:       uint32(unsafe.Sizeof(wndClassExW{})),

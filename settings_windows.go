@@ -12,8 +12,8 @@ import (
 )
 
 const (
-	appID              = "HelloHuahaiCodex"
-	defaultDisplayName = "花海"
+	appID              = "HelloCodexSplash"
+	defaultDisplayName = "codex"
 	defaultCodexAUMID  = "OpenAI.Codex_2p2nqsd0c76g0!App"
 	runRegistryKeyPath = `Software\Microsoft\Windows\CurrentVersion\Run`
 )
@@ -89,7 +89,7 @@ func loadSettings() Settings {
 	return cfg
 }
 
-// saveSettings persists settings atomically under %APPDATA%\HelloHuahaiCodex.
+// saveSettings persists settings atomically under %APPDATA%\HelloCodexSplash.
 func saveSettings(cfg Settings) {
 	cfg.Name = sanitizeName(cfg.Name)
 	cfg.NameSet = true

@@ -172,6 +172,7 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler, WKNavigat
     private var trackingTimer: Timer?
     private var lastAppliedFrame: NSRect = .zero
     private var lastFitWindow = false
+    private var lastCornerRadius: CGFloat = 0
     private var playSeq: UInt64 = 0
     private var revealedForSeq: UInt64 = 0
     private(set) var isActive = false
@@ -283,18 +284,21 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler, WKNavigat
 
         let frame = layout.frame
         let fitJS = layout.fitWindow ? "true" : "false"
+        let radiusJS = Int(layout.cornerRadius.rounded())
         lastAppliedFrame = frame
         lastFitWindow = layout.fitWindow
+        lastCornerRadius = layout.cornerRadius
         panel.setFrame(frame, display: false)
         webView.frame = NSRect(origin: .zero, size: frame.size)
-        HelperLog.write("playOnMain seq=\(currentSeq) frame=\(frame) fitWindow=\(layout.fitWindow)")
+        applyNativeCornerMask(fitWindow: layout.fitWindow, cornerRadius: layout.cornerRadius)
+        HelperLog.write("playOnMain seq=\(currentSeq) frame=\(frame) fitWindow=\(layout.fitWindow) radius=\(radiusJS)")
 
         let cfg = getSettings()
         let fastJS = cfg.fastMode ? "true" : "false"
         let mascotJS = cfg.mascot == "cloud" ? "cloud" : "codex"
         let fontJS = ["autograph", "whisper", "cursive", "apple"].contains(cfg.fontStyle) ? cfg.fontStyle : "autograph"
         let nameJS = encodeJSONString(cfg.name)
-        let js = "window.__codexSplash && window.__codexSplash.play({ mascot: '\(mascotJS)', fastMode: \(fastJS), name: \(nameJS), fontStyle: '\(fontJS)', fitWindow: \(fitJS) });"
+        let js = "window.__codexSplash && window.__codexSplash.play({ mascot: '\(mascotJS)', fastMode: \(fastJS), name: \(nameJS), fontStyle: '\(fontJS)', fitWindow: \(fitJS), cornerRadius: \(radiusJS) });"
         webView.evaluateJavaScript(js, completionHandler: nil)
 
         startDynamicTrackingIfNeeded()
@@ -341,7 +345,7 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler, WKNavigat
             abs(layout.frame.origin.y - lastAppliedFrame.origin.y) >= 0.5 ||
             abs(layout.frame.width - lastAppliedFrame.width) >= 0.5 ||
             abs(layout.frame.height - lastAppliedFrame.height) >= 0.5
-        let fitChanged = (layout.fitWindow != lastFitWindow)
+        let fitChanged = (layout.fitWindow != lastFitWindow) || abs(layout.cornerRadius - lastCornerRadius) >= 0.5
 
         if frameChanged {
             lastAppliedFrame = layout.frame
@@ -350,8 +354,11 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler, WKNavigat
         }
         if fitChanged {
             lastFitWindow = layout.fitWindow
+            lastCornerRadius = layout.cornerRadius
+            applyNativeCornerMask(fitWindow: layout.fitWindow, cornerRadius: layout.cornerRadius)
             let fitJS = layout.fitWindow ? "true" : "false"
-            webView.evaluateJavaScript("window.__codexSplash && window.__codexSplash.setFitWindow(\(fitJS));", completionHandler: nil)
+            let radiusJS = Int(layout.cornerRadius.rounded())
+            webView.evaluateJavaScript("window.__codexSplash && window.__codexSplash.setFitWindow(\(fitJS), \(radiusJS));", completionHandler: nil)
         }
         if orderFront && revealedForSeq == playSeq && (frameChanged || fitChanged) {
             panel.orderFrontRegardless()
@@ -406,7 +413,27 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler, WKNavigat
         return bestScreen ?? targetScreen()
     }
 
-    private func computeBounds(targetRect: NSRect?) -> (frame: NSRect, fitWindow: Bool)? {
+    // macOS 26+ (Tahoe/Liquid Glass) uses 16pt continuous window corners; macOS 13-15 uses 10pt.
+    private static var nativeWindowCornerRadius: CGFloat {
+        let major = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+        return major >= 26 ? 16.0 : 10.0
+    }
+
+    // Clip WKWebView's backing CALayer with Apple's native continuous squircle so GPU-composited
+    // <canvas> corners never bleed outside rounded macOS app windows.
+    private func applyNativeCornerMask(fitWindow: Bool, cornerRadius: CGFloat) {
+        webView.wantsLayer = true
+        if fitWindow && cornerRadius > 0 {
+            webView.layer?.cornerCurve = .continuous
+            webView.layer?.cornerRadius = cornerRadius
+            webView.layer?.masksToBounds = true
+        } else {
+            webView.layer?.cornerRadius = 0
+            webView.layer?.masksToBounds = false
+        }
+    }
+
+    private func computeBounds(targetRect: NSRect?) -> (frame: NSRect, fitWindow: Bool, cornerRadius: CGFloat)? {
         // When overlaying a real Codex main window, match its exact bounds edge-to-edge (matching Windows).
         if let target = targetRect, target.width >= 500, target.height >= 350 {
             guard let screen = screenContaining(target) else { return nil }
@@ -414,7 +441,8 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler, WKNavigat
             let limit = isFullScreen ? screen.frame : screen.visibleFrame
             let clamped = target.intersection(limit)
             if !clamped.isNull, clamped.width >= 500, clamped.height >= 350 {
-                return (clamped.integral, true)
+                let radius: CGFloat = isFullScreen ? 0.0 : Self.nativeWindowCornerRadius
+                return (clamped.integral, true, radius)
             }
         }
 
@@ -428,7 +456,7 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler, WKNavigat
         let totalH = min(cardH + pad * 2, vis.height)
         let x = vis.origin.x + (vis.width - totalW) * 0.5
         let y = vis.origin.y + (vis.height - totalH) * 0.5
-        return (NSRect(x: x.rounded(), y: y.rounded(), width: totalW.rounded(), height: totalH.rounded()), false)
+        return (NSRect(x: x.rounded(), y: y.rounded(), width: totalW.rounded(), height: totalH.rounded()), false, 0.0)
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {

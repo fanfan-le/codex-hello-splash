@@ -135,6 +135,10 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler {
     private var isReady = false
     private var pendingPlay = false
     private var pendingTargetRect: NSRect?
+    private var dynamicTracker: (() -> NSRect?)?
+    private var trackingTimer: Timer?
+    private var lastAppliedFrame: NSRect = .zero
+    private var lastFitWindow = false
     private var playSeq: UInt64 = 0
     private var revealedForSeq: UInt64 = 0
     private(set) var isActive = false
@@ -157,7 +161,8 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler {
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
-        panel.level = .floating
+        // Stay reliably above normal (0) and standard floating (3) windows, while remaining below menu bar (25).
+        panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)) + 1)
         panel.ignoresMouseEvents = false
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
@@ -194,10 +199,17 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler {
         }
     }
 
-    func play(targetRect: NSRect? = nil) {
-        DispatchQueue.main.async { [weak self] in
-            self?.pendingTargetRect = targetRect
-            self?.playOnMain()
+    func play(targetRect: NSRect? = nil, dynamicTracker: (() -> NSRect?)? = nil) {
+        let run = { [weak self] in
+            guard let self = self else { return }
+            self.pendingTargetRect = targetRect
+            self.dynamicTracker = dynamicTracker
+            self.playOnMain()
+        }
+        if Thread.isMainThread {
+            run()
+        } else {
+            DispatchQueue.main.async(execute: run)
         }
     }
 
@@ -213,9 +225,12 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler {
     private func playOnMain() {
         guard isReady else {
             pendingPlay = true
+            isActive = true
             return
         }
-        guard let layout = computeBounds(targetRect: pendingTargetRect) else {
+        let liveRect = dynamicTracker?() ?? pendingTargetRect
+        guard let layout = computeBounds(targetRect: liveRect) else {
+            isActive = false
             return
         }
         pendingPlay = false
@@ -225,6 +240,8 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler {
 
         let frame = layout.frame
         let fitJS = layout.fitWindow ? "true" : "false"
+        lastAppliedFrame = frame
+        lastFitWindow = layout.fitWindow
         panel.setFrame(frame, display: false)
         webView.frame = NSRect(origin: .zero, size: frame.size)
 
@@ -235,6 +252,8 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler {
         let nameJS = encodeJSONString(cfg.name)
         let js = "window.__codexSplash && window.__codexSplash.play({ mascot: '\(mascotJS)', fastMode: \(fastJS), name: \(nameJS), fontStyle: '\(fontJS)', fitWindow: \(fitJS) });"
         webView.evaluateJavaScript(js, completionHandler: nil)
+
+        startDynamicTrackingIfNeeded()
 
         // Wait for JS "frameReady" before revealing so stale/unresized frames never flash,
         // with a 320ms safety fallback matching the Windows overlay.
@@ -253,16 +272,62 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler {
         DispatchQueue.main.asyncAfter(deadline: .now() + 9.5, execute: item)
     }
 
+    private func startDynamicTrackingIfNeeded() {
+        stopDynamicTracking()
+        guard dynamicTracker != nil else { return }
+        let timer = Timer(timeInterval: 0.033, repeats: true) { [weak self] _ in
+            self?.syncDynamicFrameOnMain(orderFront: true)
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        trackingTimer = timer
+    }
+
+    private func stopDynamicTracking() {
+        trackingTimer?.invalidate()
+        trackingTimer = nil
+    }
+
+    private func syncDynamicFrameOnMain(orderFront: Bool) {
+        guard isActive, let liveRect = dynamicTracker?(),
+              let layout = computeBounds(targetRect: liveRect) else {
+            return
+        }
+        let frameChanged =
+            abs(layout.frame.origin.x - lastAppliedFrame.origin.x) >= 0.5 ||
+            abs(layout.frame.origin.y - lastAppliedFrame.origin.y) >= 0.5 ||
+            abs(layout.frame.width - lastAppliedFrame.width) >= 0.5 ||
+            abs(layout.frame.height - lastAppliedFrame.height) >= 0.5
+        let fitChanged = (layout.fitWindow != lastFitWindow)
+
+        if frameChanged {
+            lastAppliedFrame = layout.frame
+            panel.setFrame(layout.frame, display: true)
+            webView.frame = NSRect(origin: .zero, size: layout.frame.size)
+        }
+        if fitChanged {
+            lastFitWindow = layout.fitWindow
+            let fitJS = layout.fitWindow ? "true" : "false"
+            webView.evaluateJavaScript("window.__codexSplash && window.__codexSplash.setFitWindow(\(fitJS));", completionHandler: nil)
+        }
+        if orderFront && revealedForSeq == playSeq && (frameChanged || fitChanged) {
+            panel.orderFrontRegardless()
+        }
+    }
+
     private func revealOnMain(for seq: UInt64) {
         revealFallbackWorkItem?.cancel()
         revealFallbackWorkItem = nil
         guard isActive, seq == playSeq, revealedForSeq != seq else { return }
+        // Re-sync right before reveal so we cover Codex's latest geometry from frame 0.
+        syncDynamicFrameOnMain(orderFront: false)
         revealedForSeq = seq
         panel.orderFrontRegardless()
         panel.makeKey()
     }
 
     private func hideOnMain() {
+        stopDynamicTracking()
+        dynamicTracker = nil
         revealFallbackWorkItem?.cancel()
         revealFallbackWorkItem = nil
         failsafeWorkItem?.cancel()
@@ -297,12 +362,12 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler {
 
     private func computeBounds(targetRect: NSRect?) -> (frame: NSRect, fitWindow: Bool)? {
         // When overlaying a real Codex main window, match its exact bounds edge-to-edge (matching Windows).
-        if let target = targetRect, target.width >= 720, target.height >= 520 {
+        if let target = targetRect, target.width >= 500, target.height >= 350 {
             guard let screen = screenContaining(target) else { return nil }
             let isFullScreen = target.width >= screen.frame.width - 4 && target.height >= screen.frame.height - 4
             let limit = isFullScreen ? screen.frame : screen.visibleFrame
             let clamped = target.intersection(limit)
-            if !clamped.isNull, clamped.width >= 720, clamped.height >= 520 {
+            if !clamped.isNull, clamped.width >= 500, clamped.height >= 350 {
                 return (clamped.integral, true)
             }
         }
@@ -345,6 +410,63 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler {
     }
 }
 
+// MARK: - Debounced Window Presence State Machine (mirrors Windows codexPresenceTracker)
+
+struct CodexPresenceTracker {
+    private(set) var wasPresent: Bool
+    private var absentSince: Date?
+    private var wasBusy = false
+    let absentThresholdSec: TimeInterval
+
+    init(initialPresent: Bool, absentThresholdSec: TimeInterval = 0.85) {
+        self.wasPresent = initialPresent
+        self.absentThresholdSec = absentThresholdSec
+    }
+
+    mutating func markAbsentImmediately() {
+        wasPresent = false
+        absentSince = nil
+    }
+
+    mutating func step(now: Date = Date(), overlayBusy: Bool, visible: Bool, anyWindowExists: Bool) -> Bool {
+        if overlayBusy {
+            wasBusy = true
+            absentSince = nil
+            return false
+        }
+
+        let nowPresent = visible || anyWindowExists
+        if wasBusy {
+            wasBusy = false
+            wasPresent = nowPresent
+            absentSince = nil
+            return false
+        }
+
+        if nowPresent {
+            absentSince = nil
+            if visible && !wasPresent {
+                wasPresent = true
+                return true
+            }
+            wasPresent = true
+            return false
+        }
+
+        if wasPresent {
+            if let since = absentSince {
+                if now.timeIntervalSince(since) >= absentThresholdSec {
+                    wasPresent = false
+                    absentSince = nil
+                }
+            } else {
+                absentSince = now
+            }
+        }
+        return false
+    }
+}
+
 // MARK: - Menu-Bar Application Delegate
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -355,7 +477,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var suppressUntil = Date.distantPast
     private var lastAutoTrigger = Date.distantPast
     private var codexAwaySince: Date? = Date().addingTimeInterval(-15)
-    private var codexHadVisibleWindow = false
+    private var presenceTracker = CodexPresenceTracker(initialPresent: false)
+    private var pollTimer: Timer?
+    private var fastPollUntil = Date.distantPast
+    private var currentPollInterval: TimeInterval = 0
     private var isPreviewOnly = false
     private var focusCodexOnFinish = false
 
@@ -394,7 +519,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             getSettings: { [weak self] in self?.settings ?? SplashSettings() },
             onFinished: { [weak self] in
                 guard let self = self else { return }
-                self.suppressUntil = Date().addingTimeInterval(4.0)
+                let minSuppress = Date().addingTimeInterval(4.0)
+                if minSuppress > self.suppressUntil {
+                    self.suppressUntil = minSuppress
+                }
                 if self.focusCodexOnFinish {
                     self.focusCodexOnFinish = false
                     self.activateRunningCodex()
@@ -415,9 +543,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     return
                 }
             }
-            codexHadVisibleWindow = hasVisibleCodexWindow()
+            let initState = findCodexWindowState()
+            presenceTracker = CodexPresenceTracker(initialPresent: initState.anyWindowExists)
             setupStatusItem()
             observeCodexLifecycle()
+            schedulePollTimer(interval: 0.2)
         }
 
         if isPreviewOnly {
@@ -556,55 +686,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
     }
 
-    // Find the main layer-0 window bounds in AppKit screen coordinates without reading kCGWindowName
-    // (no Screen Recording TCC needed). Filters out small tray popovers / quick bars (< 720x520).
-    private func findMainWindowFrame(for pid: pid_t) -> NSRect? {
-        let opts: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
-        guard let list = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) as? [[String: Any]],
+    private struct CodexWindowState {
+        var visibleRect: NSRect?
+        var anyWindowExists: Bool
+    }
+
+    // Query Codex layer-0 main windows without reading kCGWindowName (no Screen Recording TCC needed).
+    // Uses .excludeDesktopElements (without .optionOnScreenOnly) so minimized or other-Space windows
+    // still count as existing (preventing false triggers on Cmd+M restore or Space switching), while
+    // kCGWindowIsOnscreen distinguishes windows currently visible on screen.
+    private func findCodexWindowState() -> CodexWindowState {
+        let codexPIDs = Set(
+            NSWorkspace.shared.runningApplications
+                .filter { isCodexApp($0) }
+                .map { $0.processIdentifier }
+        )
+        guard !codexPIDs.isEmpty,
+              let list = CGWindowListCopyWindowInfo([.excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
               let primaryHeight = NSScreen.screens.first?.frame.height else {
-            return nil
+            return CodexWindowState(visibleRect: nil, anyWindowExists: false)
         }
-        var bestRect: NSRect?
-        var bestArea: CGFloat = 0
+
+        var anyExists = false
+        var bestVisibleRect: NSRect?
+        var bestVisibleArea: CGFloat = 0
+
         for info in list {
-            guard (info[kCGWindowOwnerPID as String] as? Int32) == pid,
+            guard let pid = info[kCGWindowOwnerPID as String] as? Int32,
+                  codexPIDs.contains(pid),
                   (info[kCGWindowLayer as String] as? Int) == 0,
+                  (info[kCGWindowAlpha as String] as? Double ?? 1.0) > 0.01,
                   let bounds = info[kCGWindowBounds as String] as? [String: Any],
                   let qx = bounds["X"] as? Double,
                   let qy = bounds["Y"] as? Double,
                   let qw = bounds["Width"] as? Double,
                   let qh = bounds["Height"] as? Double,
-                  qw >= 720, qh >= 520 else {
+                  qw >= 500, qh >= 350 else {
                 continue
             }
-            let area = CGFloat(qw * qh)
-            if area > bestArea {
-                bestArea = area
-                let appY = primaryHeight - CGFloat(qy + qh)
-                bestRect = NSRect(x: CGFloat(qx), y: appY, width: CGFloat(qw), height: CGFloat(qh))
+
+            anyExists = true
+            let onScreen = (info[kCGWindowIsOnscreen as String] as? Bool) ?? false
+            if onScreen {
+                let area = CGFloat(qw * qh)
+                if area > bestVisibleArea {
+                    bestVisibleArea = area
+                    let appY = primaryHeight - CGFloat(qy + qh)
+                    bestVisibleRect = NSRect(x: CGFloat(qx), y: appY, width: CGFloat(qw), height: CGFloat(qh))
+                }
             }
         }
-        return bestRect
-    }
-
-    private func findCodexMainWindowFrame() -> NSRect? {
-        for app in NSWorkspace.shared.runningApplications where isCodexApp(app) {
-            if let rect = findMainWindowFrame(for: app.processIdentifier) {
-                return rect
-            }
-        }
-        return nil
-    }
-
-    private func hasVisibleWindow(for pid: pid_t) -> Bool {
-        return findMainWindowFrame(for: pid) != nil
-    }
-
-    private func hasVisibleCodexWindow() -> Bool {
-        return findCodexMainWindowFrame() != nil
+        return CodexWindowState(visibleRect: bestVisibleRect, anyWindowExists: anyExists)
     }
 
     private func isCodexApp(_ app: NSRunningApplication) -> Bool {
+        // Ignore background/XPC/Electron helper processes so only the real GUI app triggers.
+        guard app.activationPolicy == .regular else { return false }
         if let bid = app.bundleIdentifier?.lowercased() {
             if settings.targetBundleIds.contains(where: { $0.lowercased() == bid }) {
                 return true
@@ -621,30 +758,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return false
     }
 
-    private func triggerSplashIfAllowed(targetRect: NSRect? = nil) {
+    private func schedulePollTimer(interval: TimeInterval) {
+        if abs(currentPollInterval - interval) < 0.005, pollTimer != nil {
+            return
+        }
+        pollTimer?.invalidate()
+        currentPollInterval = interval
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            self?.pollCodexPresence()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        pollTimer = timer
+    }
+
+    private func boostFastPolling(seconds: TimeInterval = 3.5) {
+        let target = Date().addingTimeInterval(seconds)
+        if target > fastPollUntil {
+            fastPollUntil = target
+        }
+        schedulePollTimer(interval: 0.04)
+    }
+
+    private func pollCodexPresence() {
+        let now = Date()
+        if now >= fastPollUntil && currentPollInterval < 0.15 {
+            schedulePollTimer(interval: 0.2)
+        }
+
+        if overlay.isActive {
+            _ = presenceTracker.step(overlayBusy: true, visible: false, anyWindowExists: false)
+            return
+        }
+
+        let state = findCodexWindowState()
+        if presenceTracker.step(overlayBusy: false, visible: state.visibleRect != nil, anyWindowExists: state.anyWindowExists) {
+            triggerSplashIfAllowed(targetRect: state.visibleRect, trackCodex: true)
+        }
+    }
+
+    private func triggerSplashIfAllowed(targetRect: NSRect?, trackCodex: Bool) {
         guard !overlay.isActive else { return }
         let now = Date()
         guard now >= suppressUntil, now.timeIntervalSince(lastAutoTrigger) >= 4.0 else {
             return
         }
         lastAutoTrigger = now
+        let minSuppress = now.addingTimeInterval(4.0)
+        if minSuppress > suppressUntil {
+            suppressUntil = minSuppress
+        }
         focusCodexOnFinish = true
-        overlay.play(targetRect: targetRect ?? findCodexMainWindowFrame())
-    }
-
-    private func triggerWhenMainWindowAppears(pid: pid_t, remainingAttempts: Int) {
-        if let rect = findMainWindowFrame(for: pid) {
-            codexHadVisibleWindow = true
-            triggerSplashIfAllowed(targetRect: rect)
-            return
-        }
-        if remainingAttempts <= 0 {
-            triggerSplashIfAllowed(targetRect: nil)
-            return
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
-            self?.triggerWhenMainWindowAppears(pid: pid, remainingAttempts: remainingAttempts - 1)
-        }
+        let tracker: (() -> NSRect?)? = trackCodex ? { [weak self] in
+            self?.findCodexWindowState().visibleRect
+        } : nil
+        overlay.play(targetRect: targetRect, dynamicTracker: tracker)
     }
 
     @objc private func onWorkspaceAppLaunched(_ note: Notification) {
@@ -653,8 +820,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         codexAwaySince = nil
-        codexHadVisibleWindow = true
-        triggerWhenMainWindowAppears(pid: running.processIdentifier, remainingAttempts: 6)
+        // Fast-poll so we catch the exact frame Codex's real main window appears and cover it edge-to-edge.
+        boostFastPolling(seconds: 4.5)
+        pollCodexPresence()
     }
 
     @objc private func onWorkspaceAppActivated(_ note: Notification) {
@@ -664,25 +832,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let away = codexAwaySince
         codexAwaySince = nil
-        let hadWindow = codexHadVisibleWindow
-        let pid = running.processIdentifier
 
-        if !hadWindow {
-            // Handle macOS Dock reopen after closing the last Codex window with red X (process stayed alive).
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
-                guard let self = self else { return }
-                if let rect = self.findMainWindowFrame(for: pid) {
-                    self.codexHadVisibleWindow = true
-                    self.triggerSplashIfAllowed(targetRect: rect)
-                }
-            }
+        // Always route cold launch / Dock reopen through the single presence state machine (never double-fire!).
+        if !presenceTracker.wasPresent {
+            boostFastPolling(seconds: 3.5)
+            pollCodexPresence()
             return
         }
 
-        let currentRect = findMainWindowFrame(for: pid)
-        codexHadVisibleWindow = (currentRect != nil)
         if settings.triggerOnFocus, let since = away, Date().timeIntervalSince(since) >= 8.0 {
-            triggerSplashIfAllowed(targetRect: currentRect)
+            let state = findCodexWindowState()
+            if let rect = state.visibleRect {
+                triggerSplashIfAllowed(targetRect: rect, trackCodex: true)
+            }
         }
     }
 
@@ -692,7 +854,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         codexAwaySince = Date()
-        codexHadVisibleWindow = hasVisibleWindow(for: running.processIdentifier)
     }
 
     @objc private func onWorkspaceAppTerminated(_ note: Notification) {
@@ -700,7 +861,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
               isCodexApp(running) else {
             return
         }
-        codexHadVisibleWindow = false
+        presenceTracker.markAbsentImmediately()
         codexAwaySince = Date()
     }
 
@@ -734,7 +895,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func launchCodexWithSplash() {
         suppressUntil = Date().addingTimeInterval(8.0)
         focusCodexOnFinish = true
-        overlay.play(targetRect: findCodexMainWindowFrame())
+        let initialRect = findCodexWindowState().visibleRect
+        overlay.play(targetRect: initialRect, dynamicTracker: { [weak self] in
+            self?.findCodexWindowState().visibleRect
+        })
 
         if let appURL = resolveCodexAppURL() {
             let config = NSWorkspace.OpenConfiguration()

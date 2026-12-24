@@ -1,0 +1,7 @@
+dist/
+*.exe
+*.zip
+*.app/
+*.icns
+.DS_Store
+Thumbs.db

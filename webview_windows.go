@@ -578,8 +578,8 @@ func (ov *splashOverlay) stopCodexReadyMonitor() {
 	}
 }
 
-// startCodexReadyMonitor polls Codex's offscreen window bitmap via PrintWindow until the real workspace UI
-// replaces the blank loading spinner, then signals JS to seamlessly cross-fade into Codex.
+// startCodexReadyMonitor waits until the handwriting & spark trace finish (3.6s) before sampling
+// Codex via PrintWindow so DWM readbacks NEVER cause frame drops during the opening calligraphy!
 func (ov *splashOverlay) startCodexReadyMonitor() {
 	ov.stopCodexReadyMonitor()
 	stopCh := make(chan struct{})
@@ -587,9 +587,28 @@ func (ov *splashOverlay) startCodexReadyMonitor() {
 	hwnd := ov.hwnd
 
 	go func() {
-		ticker := time.NewTicker(240 * time.Millisecond)
+		// Let Phases 1-2 animate at full silky 60/120fps with zero PrintWindow DWM stalls.
+		select {
+		case <-stopCh:
+			return
+		case <-time.After(3600 * time.Millisecond):
+		}
+
+		checkNow := func() bool {
+			info, visible, _ := findCodexMainWindow()
+			if visible && isCodexUIPainted(info.HWND) {
+				procPostMessageW.Call(hwnd, wmAppReleaseApp, 0, 0)
+				return true
+			}
+			return false
+		}
+		if checkNow() {
+			return
+		}
+
+		ticker := time.NewTicker(450 * time.Millisecond)
 		defer ticker.Stop()
-		deadline := time.After(11500 * time.Millisecond)
+		deadline := time.After(7500 * time.Millisecond)
 
 		for {
 			select {
@@ -599,16 +618,8 @@ func (ov *splashOverlay) startCodexReadyMonitor() {
 				procPostMessageW.Call(hwnd, wmAppReleaseApp, 0, 0)
 				return
 			case <-ticker.C:
-				info, visible, _ := findCodexMainWindow()
-				if visible && isCodexUIPainted(info.HWND) {
-					// Give React 180ms to finish settling layout before cross-fade reveal.
-					select {
-					case <-stopCh:
-						return
-					case <-time.After(180 * time.Millisecond):
-						procPostMessageW.Call(hwnd, wmAppReleaseApp, 0, 0)
-						return
-					}
+				if checkNow() {
+					return
 				}
 			}
 		}

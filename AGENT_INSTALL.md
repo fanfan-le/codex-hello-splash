@@ -25,7 +25,7 @@
    New-Item -ItemType Directory -Force -Path $installDir | Out-Null
    Copy-Item '.\dist\Hello-Codex.exe' (Join-Path $installDir 'Hello-Codex.exe') -Force
    ```
-3. **写入个性化配置 (`%APPDATA%\HelloCodexSplash\settings.json`)**：
+3. **写入个性化配置 (`%APPDATA%\HelloCodexSplash\settings.json`)**（注意：**务必使用 UTF-8 无 BOM 编码直接写入文件**，不要在 Windows PowerShell 5.1 命令行中拼接中文字符串以免发生 GBK 乱码）：
    ```json
    {
      "name": "<用户指定名称>",
@@ -50,7 +50,7 @@
    $lnk.WorkingDirectory = Split-Path $exe
    $lnk.Save()
    ```
-5. **预览验证并常驻后台启动**：
+5. **预览验证并常驻后台启动**（注意：AI Agent 在沙箱/作业对象中启动常驻托盘进程时，应使用守护/常驻任务模式或提醒用户从开始菜单启动，避免命令会话结束时系统回收子进程）：
    ```powershell
    & $exe --preview --fast
    Start-Process -FilePath $exe -ArgumentList '--background'

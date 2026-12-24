@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sync"
 	"syscall"
@@ -16,6 +17,33 @@ import (
 
 	"golang.org/x/sys/windows"
 )
+
+var (
+	logMu   sync.Mutex
+	logFile *os.File
+)
+
+func initDebugLog() {
+	dir := os.Getenv("LOCALAPPDATA")
+	if dir == "" {
+		return
+	}
+	p := filepath.Join(dir, appID, "helper.log")
+	_ = os.MkdirAll(filepath.Dir(p), 0o755)
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err == nil {
+		logFile = f
+	}
+}
+
+func logDebug(msg string) {
+	logMu.Lock()
+	defer logMu.Unlock()
+	if logFile == nil {
+		return
+	}
+	_, _ = fmt.Fprintf(logFile, "%s %s\n", time.Now().Format("15:04:05.000"), msg)
+}
 
 //go:embed assets/splash.html
 var embeddedSplashHTML string
@@ -485,6 +513,11 @@ func main() {
 	}
 	if *fastFlag {
 		cfg.FastMode = true
+	}
+
+	if !*previewOnce {
+		initDebugLog()
+		logDebug("Hello-Codex helper started name=" + cfg.Name)
 	}
 
 	trayHWND, err := createTrayWindow()

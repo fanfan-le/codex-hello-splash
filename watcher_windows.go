@@ -266,6 +266,7 @@ func (w *codexWatcher) loop() {
 
 			// 1) Cold launch, close-to-tray reopen, OR taskbar minimized-window restore!
 			if visible && !wasVisible {
+				logDebug("watcher detected Codex visible transition")
 				w.tryFire(info.Rect)
 				wasVisible = true
 				wasForeground = isFg
@@ -279,6 +280,7 @@ func (w *codexWatcher) loop() {
 			if isFg && !wasForeground {
 				if w.getSettings != nil && w.getSettings().TriggerOnFocus {
 					if !awaySince.IsZero() && time.Since(awaySince) >= 8*time.Second {
+						logDebug("watcher detected Codex foreground return after away>=8s")
 						w.tryFire(fgInfo.Rect)
 					}
 				}

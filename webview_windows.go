@@ -222,10 +222,13 @@ func newSplashOverlay(
 		_ = settings.PutAreDefaultScriptDialogsEnabled(false)
 	}
 	_ = cr.PutIsSwipeNavigationEnabled(false)
-	_ = cr.Hide()
+	// Keep controller visible inside the hidden parent HWND so WebView2 never throttles initial load/ready.
+	_ = cr.Show()
+	cr.Resize()
 
 	ov.chromium = cr
 	cr.NavigateToString(embeddedSplashHTML)
+	logDebug("webview embedded and NavigateToString started")
 	return ov, nil
 }
 
@@ -278,6 +281,7 @@ func (ov *splashOverlay) handleWebMessage(raw string) {
 	}
 	switch msg.Type {
 	case "ready":
+		logDebug("webview ready received")
 		ov.ready = true
 		if ov.pendingEdit {
 			ov.openNameEditorOnUIThread()
@@ -285,6 +289,7 @@ func (ov *splashOverlay) handleWebMessage(raw string) {
 			ov.playNowOnUIThread()
 		}
 	case "finished":
+		logDebug("webview finished reason=" + msg.Reason)
 		ov.hideNowOnUIThread(msg.Reason)
 	case "saveName":
 		ov.editing = false
@@ -438,10 +443,16 @@ func (ov *splashOverlay) openNameEditorOnUIThread() {
 }
 
 func (ov *splashOverlay) playNowOnUIThread() {
-	if !ov.ready || ov.chromium == nil {
+	if ov.chromium == nil {
+		return
+	}
+	if !ov.ready {
+		logDebug("playNow deferred until webview ready")
+		_ = ov.chromium.Show()
 		ov.pendingPlay = true
 		return
 	}
+	logDebug("playNow starting animation")
 	ov.pendingPlay = false
 	ov.editing = false
 	ov.active = true

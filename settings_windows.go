@@ -53,9 +53,18 @@ func sanitizeName(raw string) string {
 func formatGreeting(name string) string {
 	n := sanitizeName(name)
 	if n == "" {
-		return "hello！"
+		return "hello!"
 	}
-	return "hello " + n + "！"
+	lower := strings.ToLower(n)
+	for _, p := range []string{"你好", "您好", "哈喽", "嗨", "早安", "早上好", "下午好", "晚上好", "欢迎", "hello", "hi ", "hey ", "welcome"} {
+		if strings.HasPrefix(lower, p) {
+			if strings.HasSuffix(n, "!") || strings.HasSuffix(n, "！") {
+				return n
+			}
+			return n + "！"
+		}
+	}
+	return "hello " + n + "!"
 }
 
 func settingsFilePath() string {

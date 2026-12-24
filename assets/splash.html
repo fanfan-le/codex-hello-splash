@@ -999,9 +999,19 @@
     return /[㐀-鿿豈-﫿]/.test(str);
   }
 
+  function isFullGreeting(str) {
+    const s = (str || '').trim();
+    if (!s) return false;
+    return /^(你好|您好|哈喽|嗨|早安|早上好|下午好|晚上好|欢迎|hello|hi|hey|welcome)/i.test(s);
+  }
+
   function formatPhrase(name) {
     const clean = (name || '').trim();
-    return clean ? `hello ${clean}!` : 'hello!';
+    if (!clean) return 'hello!';
+    if (isFullGreeting(clean)) {
+      return /[！!]$/.test(clean) ? clean : (hasCJK(clean) ? `${clean}！` : `${clean}!`);
+    }
+    return hasCJK(clean) ? `hello ${clean}！` : `hello ${clean}!`;
   }
 
   function toStage(lx, ly) {
@@ -1020,34 +1030,52 @@
     return { x, y: 185, width: fallbackW, height: 100 };
   }
 
-  // Dynamically measures, optically aligns, centers, and scales "hello <name>!" in Apple Hello typography
+  // Dynamically measures, optically aligns, centers, and scales either "hello <name>!" or a full greeting like "你好 世界!"
   function configureNameLayout(rawName) {
-    const clean = (rawName || '').trim().slice(0, 20);
+    const clean = (rawName || '').trim().replace(/[！!]+$/, '').trim().slice(0, 20);
     state.name = clean;
     layout.hasName = clean.length > 0;
 
-    helloText.setAttribute('x', '150');
-    helloText.setAttribute('y', '278');
-    const hBox = measureBox(helloText, 240);
+    const fullGreet = isFullGreeting(clean);
+    let leftEdge = 150;
+    let rightEdge = 390;
 
-    let rightEdge = hBox.x + hBox.width;
-
-    if (!layout.hasName) {
-      nameText.textContent = '';
-      nameText.style.display = 'none';
-    } else {
+    if (fullGreet) {
+      // Render complete custom greeting (e.g., "你好 世界" or "Hi Codex") cleanly without duplicating "hello"
+      helloText.style.display = 'none';
       nameText.style.display = '';
       const cjk = hasCJK(clean);
       nameText.setAttribute('class', cjk ? 'apple-cjk-text' : 'apple-script-text');
-      const gap = cjk ? 28 : 26;
-      const nx = hBox.x + hBox.width + gap;
-      nameText.setAttribute('x', nx.toFixed(1));
-      // Align CJK optical baseline cleanly with Apple script lowercase baseline
+      nameText.setAttribute('x', '150');
       nameText.setAttribute('y', cjk ? '270' : '278');
       nameText.textContent = clean;
-
       const nBox = measureBox(nameText, clean.length * (cjk ? 96 : 56));
+      leftEdge = nBox.x;
       rightEdge = nBox.x + nBox.width;
+    } else {
+      helloText.style.display = '';
+      helloText.setAttribute('x', '150');
+      helloText.setAttribute('y', '278');
+      const hBox = measureBox(helloText, 240);
+      leftEdge = hBox.x;
+      rightEdge = hBox.x + hBox.width;
+
+      if (!layout.hasName) {
+        nameText.textContent = '';
+        nameText.style.display = 'none';
+      } else {
+        nameText.style.display = '';
+        const cjk = hasCJK(clean);
+        nameText.setAttribute('class', cjk ? 'apple-cjk-text' : 'apple-script-text');
+        const gap = cjk ? 28 : 26;
+        const nx = hBox.x + hBox.width + gap;
+        nameText.setAttribute('x', nx.toFixed(1));
+        nameText.setAttribute('y', cjk ? '270' : '278');
+        nameText.textContent = clean;
+
+        const nBox = measureBox(nameText, clean.length * (cjk ? 96 : 56));
+        rightEdge = nBox.x + nBox.width;
+      }
     }
 
     // Position the slender calligraphic "!" with generous Apple-Hello breathing room
@@ -1056,19 +1084,20 @@
     layout.exclaimDx = targetExclaimStemTopX - 762;
     exclaimContainer.setAttribute('transform', `translate(${layout.exclaimDx.toFixed(1)}, 0)`);
 
-    layout.phraseStartX = hBox.x - 16;
+    layout.phraseStartX = leftEdge - 16;
     layout.phraseEndX = rightEdge + 14;
 
-    const totalMinX = hBox.x;
+    const totalMinX = leftEdge;
     const totalMaxX = targetExclaimStemTopX + 10;
     const totalW = totalMaxX - totalMinX;
     const maxAllowW = 760;
 
-    // Gentle optical boost for very short phrases ("hello!"), auto-shrink for long names
     if (!layout.hasName) {
       layout.scale = 1.12;
     } else if (totalW > maxAllowW) {
       layout.scale = maxAllowW / totalW;
+    } else if (fullGreet && totalW < 460) {
+      layout.scale = Math.min(1.14, 500 / Math.max(totalW, 200));
     } else {
       layout.scale = 1.0;
     }
@@ -1085,7 +1114,6 @@
     layout.dotStageX = dp.x;
     layout.dotStageY = dp.y;
 
-    // Anchor mascot trace gracefully near the exclamation mark
     layout.mascotStartX = Math.max(575, Math.min(705, layout.dotStageX - 92));
     layout.mascotStartY = 232;
 
@@ -1107,7 +1135,7 @@
     const mockTitle = document.getElementById('mockTitleText');
     if (mockTitle) mockTitle.textContent = `Codex — ${phrase}`;
     const mockHeading = document.getElementById('mockHeading');
-    if (mockHeading) mockHeading.textContent = clean ? `欢迎回来，${clean}` : 'Welcome back, Codex';
+    if (mockHeading) mockHeading.textContent = fullGreet ? phrase : (clean ? `欢迎回来，${clean}` : 'Welcome back, Codex');
   }
 
   function setPathReveal(el, len, progress) {
@@ -1478,17 +1506,24 @@
   const btnEditorSave = document.getElementById('btnEditorSave');
 
   function updateEditorPreview(val) {
-    const clean = (val || '').trim();
+    const clean = (val || '').trim().replace(/[！!]+$/, '').trim();
     editorPreviewPill.textContent = '';
-    const spHello = document.createElement('span');
-    spHello.className = 'p-script';
-    spHello.textContent = 'hello';
-    editorPreviewPill.appendChild(spHello);
-    if (clean) {
-      const spName = document.createElement('span');
-      spName.className = hasCJK(clean) ? 'p-cjk' : 'p-script';
-      spName.textContent = clean;
-      editorPreviewPill.appendChild(spName);
+    if (isFullGreeting(clean)) {
+      const sp = document.createElement('span');
+      sp.className = hasCJK(clean) ? 'p-cjk' : 'p-script';
+      sp.textContent = clean;
+      editorPreviewPill.appendChild(sp);
+    } else {
+      const spHello = document.createElement('span');
+      spHello.className = 'p-script';
+      spHello.textContent = 'hello';
+      editorPreviewPill.appendChild(spHello);
+      if (clean) {
+        const spName = document.createElement('span');
+        spName.className = hasCJK(clean) ? 'p-cjk' : 'p-script';
+        spName.textContent = clean;
+        editorPreviewPill.appendChild(spName);
+      }
     }
     const spBang = document.createElement('span');
     spBang.className = 'p-script';

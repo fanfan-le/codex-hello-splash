@@ -25,7 +25,13 @@ struct SplashSettings: Codable {
 
     var formattedGreeting: String {
         let clean = Self.sanitizeName(name)
-        return clean.isEmpty ? "hello！" : "hello \(clean)！"
+        if clean.isEmpty { return "hello!" }
+        let lower = clean.lowercased()
+        let prefixes = ["你好", "您好", "哈喽", "嗨", "早安", "早上好", "下午好", "晚上好", "欢迎", "hello", "hi ", "hey ", "welcome"]
+        if prefixes.contains(where: { lower.hasPrefix($0) }) {
+            return (clean.hasSuffix("!") || clean.hasSuffix("！")) ? clean : "\(clean)！"
+        }
+        return "hello \(clean)!"
     }
 
     static func load() -> SplashSettings {

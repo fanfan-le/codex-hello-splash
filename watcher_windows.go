@@ -26,6 +26,7 @@ var (
 	procIsIconic                 = modUser32W.NewProc("IsIconic")
 	procGetWindowRect            = modUser32W.NewProc("GetWindowRect")
 	procGetWindowThreadProcessId = modUser32W.NewProc("GetWindowThreadProcessId")
+	procGetForegroundWindow      = modUser32W.NewProc("GetForegroundWindow")
 	procSetForegroundWindow      = modUser32W.NewProc("SetForegroundWindow")
 	procShowWindowW              = modUser32W.NewProc("ShowWindow")
 	procDwmGetWindowAttribute    = modDwmApiW.NewProc("DwmGetWindowAttribute")
@@ -84,6 +85,28 @@ func isWindowCloaked(hwnd uintptr) bool {
 	return r == 0 && cloaked != 0
 }
 
+// isForegroundCodex returns true if the currently focused top-level window belongs to OpenAI Codex.
+func isForegroundCodex() (codexWindowInfo, bool) {
+	fg, _, _ := procGetForegroundWindow.Call()
+	if fg == 0 {
+		return codexWindowInfo{}, false
+	}
+	var pid uint32
+	procGetWindowThreadProcessId.Call(fg, uintptr(unsafe.Pointer(&pid)))
+	if pid == 0 {
+		return codexWindowInfo{}, false
+	}
+	if !isCodexImagePath(getProcessImagePath(pid)) {
+		return codexWindowInfo{}, false
+	}
+	var rc winRect
+	procGetWindowRect.Call(fg, uintptr(unsafe.Pointer(&rc)))
+	if (rc.Right-rc.Left) < 420 || (rc.Bottom-rc.Top) < 300 {
+		return codexWindowInfo{}, false
+	}
+	return codexWindowInfo{HWND: fg, PID: pid, Rect: rc}, true
+}
+
 // findCodexMainWindow scans top-level windows to locate the active OpenAI Codex window.
 func findCodexMainWindow() (info codexWindowInfo, visible bool, minimized bool) {
 	pidCache := make(map[uint32]bool)
@@ -129,7 +152,7 @@ func findCodexMainWindow() (info codexWindowInfo, visible bool, minimized bool) 
 		if w >= 420 && h >= 300 {
 			found = codexWindowInfo{HWND: hwnd, PID: pid, Rect: rc}
 			foundVisible = true
-			return 0 // stop enumerating once main window is found
+			return 0
 		}
 		return 1
 	})
@@ -161,26 +184,34 @@ func focusCodexWindow() {
 	procSetForegroundWindow.Call(info.HWND)
 }
 
-// codexWatcher monitors OpenAI.Codex window lifecycle and triggers splash on fresh opens.
+// codexWatcher monitors OpenAI.Codex launch, tray reopen, minimized-taskbar restore,
+// and optional return-to-foreground activation.
 type codexWatcher struct {
 	mu              sync.Mutex
 	suppressUntil   time.Time
 	lastTriggerTime time.Time
+	isOverlayBusy   func() bool
+	getSettings     func() Settings
 	onCodexOpened   func(rect *winRect)
 	stopCh          chan struct{}
 }
 
-func newCodexWatcher(onOpened func(rect *winRect)) *codexWatcher {
+func newCodexWatcher(getSettings func() Settings, isOverlayBusy func() bool, onOpened func(rect *winRect)) *codexWatcher {
 	return &codexWatcher{
+		getSettings:   getSettings,
+		isOverlayBusy: isOverlayBusy,
 		onCodexOpened: onOpened,
 		stopCh:        make(chan struct{}),
 	}
 }
 
-// suppressNext avoids double-triggering when our own tray menu launches Codex.
+// suppressNext avoids double-triggering when our own app launches or refocuses Codex.
 func (w *codexWatcher) suppressNext(d time.Duration) {
 	w.mu.Lock()
-	w.suppressUntil = time.Now().Add(d)
+	until := time.Now().Add(d)
+	if until.After(w.suppressUntil) {
+		w.suppressUntil = until
+	}
 	w.mu.Unlock()
 }
 
@@ -192,12 +223,33 @@ func (w *codexWatcher) stop() {
 	close(w.stopCh)
 }
 
-func (w *codexWatcher) loop() {
-	// Capture initial state so starting the helper while Codex is already open doesn't misfire.
-	_, hadVisible, hadMinimized := findCodexMainWindow()
-	wasPresent := hadVisible || hadMinimized
+func (w *codexWatcher) tryFire(rect winRect) {
+	w.mu.Lock()
+	now := time.Now()
+	suppressed := now.Before(w.suppressUntil)
+	coolingDown := now.Sub(w.lastTriggerTime) < 4*time.Second
+	if !suppressed && !coolingDown {
+		w.lastTriggerTime = now
+	}
+	w.mu.Unlock()
 
-	ticker := time.NewTicker(260 * time.Millisecond)
+	if !suppressed && !coolingDown && w.onCodexOpened != nil {
+		rc := rect
+		w.onCodexOpened(&rc)
+	}
+}
+
+func (w *codexWatcher) loop() {
+	// Track visible (non-minimized) state & foreground away duration independently.
+	_, wasVisible, _ := findCodexMainWindow()
+	_, wasForeground := isForegroundCodex()
+	// Start as "already away" if Codex is not currently focused, so clicking Codex right after starting helper works immediately!
+	awaySince := time.Now().Add(-15 * time.Second)
+	if wasForeground {
+		awaySince = time.Time{}
+	}
+
+	ticker := time.NewTicker(220 * time.Millisecond)
 	defer ticker.Stop()
 
 	for {
@@ -205,28 +257,38 @@ func (w *codexWatcher) loop() {
 		case <-w.stopCh:
 			return
 		case <-ticker.C:
-			info, visible, minimized := findCodexMainWindow()
-			nowPresent := visible || minimized
-
-			// Trigger only when Codex transitions from closed/hidden -> newly opened visible window
-			// (restoring from minimized taskbar does NOT re-trigger).
-			if visible && !wasPresent {
-				w.mu.Lock()
-				now := time.Now()
-				suppressed := now.Before(w.suppressUntil)
-				coolingDown := now.Sub(w.lastTriggerTime) < 5*time.Second
-				if !suppressed && !coolingDown {
-					w.lastTriggerTime = now
-				}
-				w.mu.Unlock()
-
-				if !suppressed && !coolingDown && w.onCodexOpened != nil {
-					rc := info.Rect
-					w.onCodexOpened(&rc)
-				}
+			if w.isOverlayBusy != nil && w.isOverlayBusy() {
+				continue
 			}
 
-			wasPresent = nowPresent
+			info, visible, _ := findCodexMainWindow()
+			fgInfo, isFg := isForegroundCodex()
+
+			// 1) Cold launch, close-to-tray reopen, OR taskbar minimized-window restore!
+			if visible && !wasVisible {
+				w.tryFire(info.Rect)
+				wasVisible = true
+				wasForeground = isFg
+				if isFg {
+					awaySince = time.Time{}
+				}
+				continue
+			}
+
+			// 2) Optional return-to-foreground trigger: user switches back to Codex after >= 8s in another app.
+			if isFg && !wasForeground {
+				if w.getSettings != nil && w.getSettings().TriggerOnFocus {
+					if !awaySince.IsZero() && time.Since(awaySince) >= 8*time.Second {
+						w.tryFire(fgInfo.Rect)
+					}
+				}
+				awaySince = time.Time{}
+			} else if !isFg && wasForeground {
+				awaySince = time.Now()
+			}
+
+			wasVisible = visible
+			wasForeground = isFg
 		}
 	}
 }

@@ -27,58 +27,59 @@ const (
 	trayClassName = "HelloHuahaiCodexTrayWindow"
 	mutexName     = `Local\HelloHuahaiCodexSingleInstance`
 
-	wmCommand        = 0x0111
-	wmLButtonUp      = 0x0202
-	wmLButtonDblClk  = 0x0203
-	wmRButtonUp      = 0x0205
-	wmContextMenu    = 0x007B
-	wmAppTrayIcon    = wmApp + 1
-	wmAppRemotePlay  = wmApp + 2
-	wmAppQuit        = wmApp + 3
+	wmLButtonUp     = 0x0202
+	wmLButtonDblClk = 0x0203
+	wmRButtonUp     = 0x0205
+	wmContextMenu   = 0x007B
+	wmAppTrayIcon   = wmApp + 1
+	wmAppRemotePlay = wmApp + 2
+	wmAppQuit       = wmApp + 3
 
-	nimAdd           = 0x00000000
-	nimModify        = 0x00000001
-	nimDelete        = 0x00000002
-	nifMessage       = 0x00000001
-	nifIcon          = 0x00000002
-	nifTip           = 0x00000004
-	nifInfo          = 0x00000010
-	niifInfo         = 0x00000001
+	nimAdd         = 0x00000000
+	nimModify      = 0x00000001
+	nimDelete      = 0x00000002
+	nifMessage     = 0x00000001
+	nifIcon        = 0x00000002
+	nifTip         = 0x00000004
+	nifInfo        = 0x00000010
+	niifInfo       = 0x00000001
 
-	mfString         = 0x00000000
-	mfChecked        = 0x00000008
-	mfSeparator      = 0x00000800
-	tpmRightAlign    = 0x0008
-	tpmBottomAlign   = 0x0020
-	tpmRightButton   = 0x0002
-	tpmReturnCmd     = 0x0100
+	mfString       = 0x00000000
+	mfChecked      = 0x00000008
+	mfSeparator    = 0x00000800
+	tpmRightAlign  = 0x0008
+	tpmBottomAlign = 0x0020
+	tpmRightButton = 0x0002
+	tpmReturnCmd   = 0x0100
 
-	menuOpenCodex    = 1001
-	menuPreview      = 1002
-	menuMascotCodex  = 1003
-	menuMascotCloud  = 1004
-	menuFastMode     = 1005
-	menuAutoStart    = 1006
-	menuExit         = 1007
+	menuOpenCodex      = 1001
+	menuPreview        = 1002
+	menuEditName       = 1003
+	menuMascotCodex    = 1004
+	menuMascotCloud    = 1005
+	menuFastMode       = 1006
+	menuTriggerOnFocus = 1007
+	menuAutoStart      = 1008
+	menuExit           = 1009
 )
 
 var (
 	modShell32 = windows.NewLazySystemDLL("shell32.dll")
 
-	procShellNotifyIconW     = modShell32.NewProc("Shell_NotifyIconW")
-	procCreatePopupMenu      = modUser32.NewProc("CreatePopupMenu")
-	procAppendMenuW          = modUser32.NewProc("AppendMenuW")
-	procSetMenuDefaultItem   = modUser32.NewProc("SetMenuDefaultItem")
-	procTrackPopupMenu       = modUser32.NewProc("TrackPopupMenu")
-	procDestroyMenu          = modUser32.NewProc("DestroyMenu")
-	procPostQuitMessage      = modUser32.NewProc("PostQuitMessage")
-	procGetMessageW          = modUser32.NewProc("GetMessageW")
-	procTranslateMessage     = modUser32.NewProc("TranslateMessage")
-	procDispatchMessageW     = modUser32.NewProc("DispatchMessageW")
-	procFindWindowW          = modUser32.NewProc("FindWindowW")
-	procCreateIconFromResEx  = modUser32.NewProc("CreateIconFromResourceEx")
-	procDestroyIcon          = modUser32.NewProc("DestroyIcon")
-	procLoadIconW            = modUser32.NewProc("LoadIconW")
+	procShellNotifyIconW    = modShell32.NewProc("Shell_NotifyIconW")
+	procCreatePopupMenu     = modUser32.NewProc("CreatePopupMenu")
+	procAppendMenuW         = modUser32.NewProc("AppendMenuW")
+	procSetMenuDefaultItem  = modUser32.NewProc("SetMenuDefaultItem")
+	procTrackPopupMenu      = modUser32.NewProc("TrackPopupMenu")
+	procDestroyMenu         = modUser32.NewProc("DestroyMenu")
+	procPostQuitMessage     = modUser32.NewProc("PostQuitMessage")
+	procGetMessageW         = modUser32.NewProc("GetMessageW")
+	procTranslateMessage    = modUser32.NewProc("TranslateMessage")
+	procDispatchMessageW    = modUser32.NewProc("DispatchMessageW")
+	procFindWindowW         = modUser32.NewProc("FindWindowW")
+	procCreateIconFromResEx = modUser32.NewProc("CreateIconFromResourceEx")
+	procDestroyIcon         = modUser32.NewProc("DestroyIcon")
+	procLoadIconW           = modUser32.NewProc("LoadIconW")
 )
 
 type notifyIconDataW struct {
@@ -132,13 +133,13 @@ func (a *appState) updateSettings(fn func(*Settings)) {
 	cfgCopy := a.cfg
 	a.mu.Unlock()
 	saveSettings(cfgCopy)
+	a.refreshTrayTooltip()
 }
 
-// loadEmbeddedTrayIcon picks the crispest icon frame (32px or 48px) from assets/icon.ico.
 func loadEmbeddedTrayIcon() uintptr {
 	data := embeddedIconICO
 	if len(data) < 6 {
-		icon, _, _ := procLoadIconW.Call(0, 32512) // IDI_APPLICATION fallback
+		icon, _, _ := procLoadIconW.Call(0, 32512)
 		return icon
 	}
 	count := int(binary.LittleEndian.Uint16(data[4:6]))
@@ -171,8 +172,8 @@ func loadEmbeddedTrayIcon() uintptr {
 			hIcon, _, _ := procCreateIconFromResEx.Call(
 				uintptr(unsafe.Pointer(&imgBytes[0])),
 				uintptr(len(imgBytes)),
-				1,          // TRUE = icon
-				0x00030000, // version
+				1,
+				0x00030000,
 				32, 32,
 				0,
 			)
@@ -196,6 +197,9 @@ func copyUTF16(dst []uint16, s string) {
 }
 
 func (a *appState) addTrayIcon(showBalloon bool) {
+	cfg := a.getSettings()
+	greeting := formatGreeting(cfg.Name)
+
 	var nid notifyIconDataW
 	nid.CbSize = uint32(unsafe.Sizeof(nid))
 	nid.HWnd = a.trayHWND
@@ -203,16 +207,30 @@ func (a *appState) addTrayIcon(showBalloon bool) {
 	nid.UFlags = nifMessage | nifIcon | nifTip
 	nid.UCallbackMessage = wmAppTrayIcon
 	nid.HIcon = a.trayIcon
-	copyUTF16(nid.SzTip[:], "hello 花海！ — Codex 启动动画助手")
+	copyUTF16(nid.SzTip[:], greeting+" — Codex 启动动画助手")
 
 	if showBalloon {
 		nid.UFlags |= nifInfo
 		nid.DwInfoFlags = niifInfo
-		copyUTF16(nid.SzInfoTitle[:], "hello 花海！已就绪")
-		copyUTF16(nid.SzInfo[:], "照常打开 Codex 即可自动播放开屏动画；右键托盘图标可切换图案、开启开机自启或重新预览。")
+		copyUTF16(nid.SzInfoTitle[:], greeting+" 已就绪")
+		copyUTF16(nid.SzInfo[:], "照常点开或还原 Codex 即可播放开屏动画；右键托盘图标可自定义名称、切换图案或开启自启。")
 	}
 
 	procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&nid)))
+}
+
+func (a *appState) refreshTrayTooltip() {
+	if a.preview || a.trayHWND == 0 {
+		return
+	}
+	cfg := a.getSettings()
+	var nid notifyIconDataW
+	nid.CbSize = uint32(unsafe.Sizeof(nid))
+	nid.HWnd = a.trayHWND
+	nid.UID = 1
+	nid.UFlags = nifTip
+	copyUTF16(nid.SzTip[:], formatGreeting(cfg.Name)+" — Codex 启动动画助手")
+	procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
 }
 
 func (a *appState) removeTrayIcon() {
@@ -240,8 +258,14 @@ func (a *appState) showTrayMenu() {
 		procAppendMenuW.Call(menu, flags, id, uintptr(unsafe.Pointer(ptr)))
 	}
 
+	nameLabel := cfg.Name
+	if nameLabel == "" {
+		nameLabel = "仅 hello！"
+	}
+
 	appendItem(mfString, menuOpenCodex, "打开 Codex（带开屏动画）")
 	appendItem(mfString, menuPreview, "重新预览动画")
+	appendItem(mfString, menuEditName, "自定义名称（当前："+nameLabel+"）...")
 	appendItem(mfSeparator, 0, "")
 
 	codexFlags := uintptr(mfString)
@@ -259,11 +283,16 @@ func (a *appState) showTrayMenu() {
 	if cfg.FastMode {
 		fastFlags |= mfChecked
 	}
+	focusFlags := uintptr(mfString)
+	if cfg.TriggerOnFocus {
+		focusFlags |= mfChecked
+	}
 	autoFlags := uintptr(mfString)
 	if cfg.AutoStart {
 		autoFlags |= mfChecked
 	}
 	appendItem(fastFlags, menuFastMode, "快速播放模式")
+	appendItem(focusFlags, menuTriggerOnFocus, "切回 Codex 前台时也触发")
 	appendItem(autoFlags, menuAutoStart, "随 Windows 开机自启")
 	appendItem(mfSeparator, 0, "")
 	appendItem(mfString, menuExit, "退出")
@@ -289,7 +318,7 @@ func (a *appState) showTrayMenu() {
 
 func (a *appState) launchCodexWithSplash() {
 	if a.watcher != nil {
-		a.watcher.suppressNext(7 * time.Second)
+		a.watcher.suppressNext(8 * time.Second)
 	}
 	cfg := a.getSettings()
 	info, visible, _ := findCodexMainWindow()
@@ -307,15 +336,31 @@ func (a *appState) handleMenuCommand(id uint32) {
 	case menuOpenCodex:
 		a.launchCodexWithSplash()
 	case menuPreview:
+		if a.watcher != nil {
+			a.watcher.suppressNext(7 * time.Second)
+		}
 		a.overlay.requestPlay(nil, false)
+	case menuEditName:
+		if a.watcher != nil {
+			a.watcher.suppressNext(60 * time.Second)
+		}
+		a.overlay.requestEditName()
 	case menuMascotCodex:
 		a.updateSettings(func(c *Settings) { c.Mascot = "codex" })
+		if a.watcher != nil {
+			a.watcher.suppressNext(7 * time.Second)
+		}
 		a.overlay.requestPlay(nil, false)
 	case menuMascotCloud:
 		a.updateSettings(func(c *Settings) { c.Mascot = "cloud" })
+		if a.watcher != nil {
+			a.watcher.suppressNext(7 * time.Second)
+		}
 		a.overlay.requestPlay(nil, false)
 	case menuFastMode:
 		a.updateSettings(func(c *Settings) { c.FastMode = !c.FastMode })
+	case menuTriggerOnFocus:
+		a.updateSettings(func(c *Settings) { c.TriggerOnFocus = !c.TriggerOnFocus })
 	case menuAutoStart:
 		next := !a.getSettings().AutoStart
 		if err := setAutoStart(next); err == nil {
@@ -341,14 +386,19 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			}
 			return 0
 		case wmLButtonUp:
-			// Single left-click replays a quick preview; right-click opens full menu.
 			if app != nil {
+				if app.watcher != nil {
+					app.watcher.suppressNext(7 * time.Second)
+				}
 				app.overlay.requestPlay(nil, false)
 			}
 			return 0
 		}
 	case wmAppRemotePlay:
 		if app != nil {
+			if app.watcher != nil {
+				app.watcher.suppressNext(7 * time.Second)
+			}
 			app.overlay.requestPlay(nil, false)
 		}
 		return 0
@@ -394,7 +444,6 @@ func ensureSingleInstance(allowMultiple bool) windows.Handle {
 	namePtr, _ := windows.UTF16PtrFromString(mutexName)
 	h, err := windows.CreateMutex(nil, false, namePtr)
 	if err == windows.ERROR_ALREADY_EXISTS {
-		// Notify the running instance to preview the animation instead of spawning a duplicate icon.
 		cls, _ := syscall.UTF16PtrFromString(trayClassName)
 		existing, _, _ := procFindWindowW.Call(uintptr(unsafe.Pointer(cls)), 0)
 		if existing != 0 {
@@ -415,6 +464,7 @@ func main() {
 	previewOnce := flag.Bool("preview", false, "play splash preview once and exit")
 	launchNow := flag.Bool("launch", false, "launch Codex with splash animation immediately")
 	mascotFlag := flag.String("mascot", "", "override mascot for this run: codex or cloud")
+	nameFlag := flag.String("name", "\x00", "override display name for this run (pass empty string for pure hello!)")
 	fastFlag := flag.Bool("fast", false, "use fast playback for this run")
 	flag.Parse()
 
@@ -429,6 +479,9 @@ func main() {
 	cfg := loadSettings()
 	if *mascotFlag == "codex" || *mascotFlag == "cloud" {
 		cfg.Mascot = *mascotFlag
+	}
+	if *nameFlag != "\x00" {
+		cfg.Name = sanitizeName(*nameFlag)
 	}
 	if *fastFlag {
 		cfg.FastMode = true
@@ -446,11 +499,26 @@ func main() {
 		preview:  *previewOnce,
 	}
 
-	ov, err := newSplashOverlay(app.getSettings, func(_ string) {
-		if app.preview {
-			procPostMessageW.Call(app.trayHWND, wmAppQuit, 0, 0)
-		}
-	})
+	ov, err := newSplashOverlay(
+		app.getSettings,
+		func(_ string) {
+			if app.watcher != nil {
+				app.watcher.suppressNext(4 * time.Second)
+			}
+			if app.preview {
+				procPostMessageW.Call(app.trayHWND, wmAppQuit, 0, 0)
+			}
+		},
+		func(newName string) {
+			app.updateSettings(func(c *Settings) {
+				c.Name = sanitizeName(newName)
+				c.NameSet = true
+			})
+			if app.watcher != nil {
+				app.watcher.suppressNext(7 * time.Second)
+			}
+		},
+	)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -467,9 +535,13 @@ func main() {
 		}()
 		app.addTrayIcon(!*background)
 
-		app.watcher = newCodexWatcher(func(rect *winRect) {
-			app.overlay.requestPlay(rect, true)
-		})
+		app.watcher = newCodexWatcher(
+			app.getSettings,
+			app.overlay.isBusy,
+			func(rect *winRect) {
+				app.overlay.requestPlay(rect, true)
+			},
+		)
 		app.watcher.start()
 		defer app.watcher.stop()
 	}
@@ -480,11 +552,9 @@ func main() {
 	case *launchNow:
 		app.launchCodexWithSplash()
 	case !*background:
-		// First interactive launch: delight user immediately with a live preview while staying in tray!
 		app.overlay.requestPlay(nil, false)
 	}
 
-	// Main Win32 UI message loop
 	var msg winMsg
 	for {
 		r, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0)

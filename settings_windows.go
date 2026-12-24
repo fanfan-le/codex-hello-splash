@@ -6,31 +6,56 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"golang.org/x/sys/windows/registry"
 )
 
 const (
 	appID              = "HelloHuahaiCodex"
+	defaultDisplayName = "花海"
 	defaultCodexAUMID  = "OpenAI.Codex_2p2nqsd0c76g0!App"
 	runRegistryKeyPath = `Software\Microsoft\Windows\CurrentVersion\Run`
 )
 
 // Settings stores persistent user preferences for the Codex splash helper.
 type Settings struct {
-	Mascot     string `json:"mascot"`     // "codex" or "cloud"
-	FastMode   bool   `json:"fastMode"`   // 1.45x speed when true
-	AutoStart  bool   `json:"autoStart"`  // launch silently on Windows sign-in
-	CodexAUMID string `json:"codexAUMID"` // MSIX AppUserModelID for OpenAI Codex
+	Name           string `json:"name"`           // custom greeting name shown after "hello " (empty => "hello!")
+	NameSet        bool   `json:"nameSet"`        // distinguishes intentional empty name from unset config
+	Mascot         string `json:"mascot"`         // "codex" or "cloud"
+	FastMode       bool   `json:"fastMode"`       // 1.45x speed when true
+	TriggerOnFocus bool   `json:"triggerOnFocus"` // also trigger when returning to Codex after being in another app
+	AutoStart      bool   `json:"autoStart"`      // launch silently on Windows sign-in
+	CodexAUMID     string `json:"codexAUMID"`     // MSIX AppUserModelID for OpenAI Codex
 }
 
 func defaultSettings() Settings {
 	return Settings{
-		Mascot:     "codex",
-		FastMode:   false,
-		AutoStart:  false,
-		CodexAUMID: defaultCodexAUMID,
+		Name:           defaultDisplayName,
+		NameSet:        true,
+		Mascot:         "codex",
+		FastMode:       false,
+		TriggerOnFocus: true,
+		AutoStart:      false,
+		CodexAUMID:     defaultCodexAUMID,
 	}
+}
+
+func sanitizeName(raw string) string {
+	s := strings.TrimSpace(raw)
+	runes := []rune(s)
+	if len(runes) > 20 {
+		s = string(runes[:20])
+	}
+	return s
+}
+
+func formatGreeting(name string) string {
+	n := sanitizeName(name)
+	if n == "" {
+		return "hello！"
+	}
+	return "hello " + n + "！"
 }
 
 func settingsFilePath() string {
@@ -46,8 +71,14 @@ func loadSettings() Settings {
 	cfg := defaultSettings()
 	data, err := os.ReadFile(settingsFilePath())
 	if err == nil {
+		// Unmarshal over defaults so new boolean fields keep sensible defaults on upgrade.
 		_ = json.Unmarshal(data, &cfg)
+		if !cfg.NameSet && cfg.Name == "" {
+			cfg.Name = defaultDisplayName
+			cfg.NameSet = true
+		}
 	}
+	cfg.Name = sanitizeName(cfg.Name)
 	if cfg.Mascot != "codex" && cfg.Mascot != "cloud" {
 		cfg.Mascot = "codex"
 	}
@@ -60,6 +91,8 @@ func loadSettings() Settings {
 
 // saveSettings persists settings atomically under %APPDATA%\HelloHuahaiCodex.
 func saveSettings(cfg Settings) {
+	cfg.Name = sanitizeName(cfg.Name)
+	cfg.NameSet = true
 	path := settingsFilePath()
 	_ = os.MkdirAll(filepath.Dir(path), 0o755)
 	data, err := json.MarshalIndent(cfg, "", "  ")

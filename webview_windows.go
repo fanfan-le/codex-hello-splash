@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -20,6 +21,7 @@ const (
 	wsExTopmost          = 0x00000008
 	wsExToolWindow       = 0x00000080
 	swHide               = 0
+	swShow               = 5
 	swShowNA             = 8
 	swpNoActivate        = 0x0010
 	swpShowWindow        = 0x0040
@@ -31,6 +33,7 @@ const (
 	wmApp                = 0x8000
 	wmAppPlaySplash      = wmApp + 11
 	wmAppHideSplash      = wmApp + 12
+	wmAppEditName        = wmApp + 13
 	blackBrush           = 4
 	dwmwaWindowCorner    = 33
 	dwmwcpDoNotRound     = 1
@@ -112,21 +115,26 @@ type monitorInfo struct {
 type splashMessage struct {
 	Type   string `json:"type"`
 	Reason string `json:"reason"`
+	Name   string `json:"name"`
 }
 
-// splashOverlay owns the pre-warmed transparent borderless WebView2 splash window.
+// splashOverlay owns the pre-warmed transparent borderless WebView2 splash & rename overlay.
 type splashOverlay struct {
-	hwnd           uintptr
-	chromium       *edge.Chromium
-	ready          bool
-	pendingPlay    bool
-	pendingRect    *winRect
-	pendingFocus   bool
-	active         bool
-	focusAfter     bool
-	failsafeTimer  *time.Timer
-	onFinished     func(reason string)
-	getSettings    func() Settings
+	hwnd          uintptr
+	chromium      *edge.Chromium
+	ready         bool
+	pendingPlay   bool
+	pendingEdit   bool
+	pendingRect   *winRect
+	pendingFocus  bool
+	busyFlag      atomic.Bool
+	active        bool
+	editing       bool
+	focusAfter    bool
+	failsafeTimer *time.Timer
+	onFinished    func(reason string)
+	onNameSaved   func(newName string)
+	getSettings   func() Settings
 }
 
 var globalOverlay *splashOverlay
@@ -140,10 +148,15 @@ func initCOMApartment() {
 	procCoInitializeEx.Call(0, coinitApartmentThreaded)
 }
 
-func newSplashOverlay(getSettings func() Settings, onFinished func(reason string)) (*splashOverlay, error) {
+func newSplashOverlay(
+	getSettings func() Settings,
+	onFinished func(reason string),
+	onNameSaved func(newName string),
+) (*splashOverlay, error) {
 	ov := &splashOverlay{
 		getSettings: getSettings,
 		onFinished:  onFinished,
+		onNameSaved: onNameSaved,
 	}
 	globalOverlay = ov
 
@@ -159,7 +172,7 @@ func newSplashOverlay(getSettings func() Settings, onFinished func(reason string
 	}
 	procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
 
-	title, _ := syscall.UTF16PtrFromString("hello 花海！")
+	title, _ := syscall.UTF16PtrFromString("Hello Codex")
 	hwnd, _, err := procCreateWindowExW.Call(
 		wsExTopmost|wsExToolWindow,
 		uintptr(unsafe.Pointer(className)),
@@ -173,11 +186,9 @@ func newSplashOverlay(getSettings func() Settings, onFinished func(reason string
 	}
 	ov.hwnd = hwnd
 
-	// Enable DWM sheet-of-glass transparency so WebView2 per-pixel alpha renders cleanly.
 	margins := dwmMargins{-1, -1, -1, -1}
 	procDwmExtendFrameIntoClientArea.Call(hwnd, uintptr(unsafe.Pointer(&margins)))
 
-	// Disable Windows 11 automatic corner clipping so our CSS rounded card + soft drop-shadow show fully.
 	cornerPref := uint32(dwmwcpDoNotRound)
 	procDwmSetWindowAttribute.Call(
 		hwnd,
@@ -186,14 +197,12 @@ func newSplashOverlay(getSettings func() Settings, onFinished func(reason string
 		unsafe.Sizeof(cornerPref),
 	)
 
-	// Pre-warm WebView2 inside the hidden window for instant zero-flash playback.
 	cr := edge.NewChromium()
 	localAppData := os.Getenv("LOCALAPPDATA")
 	if localAppData != "" {
 		cr.DataPath = filepath.Join(localAppData, appID, "WebView2")
 	}
 	cr.SetErrorCallback(func(e error) {
-		// Log gracefully instead of killing the tray app on transient WebView2 glitches.
 		fmt.Fprintf(os.Stderr, "[WebView2] %v\n", e)
 	})
 	cr.MessageCallback = func(msg string, _ *edge.ICoreWebView2, _ *edge.ICoreWebView2WebMessageReceivedEventArgs) {
@@ -218,6 +227,10 @@ func newSplashOverlay(getSettings func() Settings, onFinished func(reason string
 	ov.chromium = cr
 	cr.NavigateToString(embeddedSplashHTML)
 	return ov, nil
+}
+
+func (ov *splashOverlay) isBusy() bool {
+	return ov.busyFlag.Load()
 }
 
 func splashWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
@@ -246,6 +259,11 @@ func splashWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			globalOverlay.hideNowOnUIThread("timeout")
 		}
 		return 0
+	case wmAppEditName:
+		if globalOverlay != nil {
+			globalOverlay.openNameEditorOnUIThread()
+		}
+		return 0
 	case wmDestroy:
 		return 0
 	}
@@ -261,15 +279,28 @@ func (ov *splashOverlay) handleWebMessage(raw string) {
 	switch msg.Type {
 	case "ready":
 		ov.ready = true
-		if ov.pendingPlay {
+		if ov.pendingEdit {
+			ov.openNameEditorOnUIThread()
+		} else if ov.pendingPlay {
 			ov.playNowOnUIThread()
 		}
 	case "finished":
 		ov.hideNowOnUIThread(msg.Reason)
+	case "saveName":
+		ov.editing = false
+		if ov.onNameSaved != nil {
+			ov.onNameSaved(msg.Name)
+		}
+		// Immediately play preview with the newly saved custom name!
+		ov.pendingRect = nil
+		ov.pendingFocus = false
+		ov.playNowOnUIThread()
+	case "cancelEdit":
+		ov.editing = false
+		ov.hideNowOnUIThread("cancelEdit")
 	}
 }
 
-// requestPlay may be called from any goroutine; marshals safely onto the UI thread.
 func (ov *splashOverlay) requestPlay(targetRect *winRect, focusCodexAfter bool) {
 	if targetRect != nil {
 		cp := *targetRect
@@ -278,19 +309,24 @@ func (ov *splashOverlay) requestPlay(targetRect *winRect, focusCodexAfter bool) 
 		ov.pendingRect = nil
 	}
 	ov.pendingFocus = focusCodexAfter
+	ov.pendingEdit = false
 	ov.pendingPlay = true
 	procPostMessageW.Call(ov.hwnd, wmAppPlaySplash, 0, 0)
 }
 
-func (ov *splashOverlay) computeSplashBounds(target *winRect) winRect {
-	const shadowPad = 26
+func (ov *splashOverlay) requestEditName() {
+	ov.pendingEdit = true
+	ov.pendingPlay = false
+	procPostMessageW.Call(ov.hwnd, wmAppEditName, 0, 0)
+}
+
+func (ov *splashOverlay) currentMonitorWorkArea(target *winRect) winRect {
 	var hMon uintptr
 	if target != nil {
 		hMon, _, _ = procMonitorFromRect.Call(uintptr(unsafe.Pointer(target)), monitorDefaultToNear)
 	} else {
 		var pt winPoint
 		procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
-		// Pack POINT (x, y) into 64-bit value for MonitorFromPoint on amd64.
 		packed := uintptr(uint32(pt.X)) | (uintptr(uint32(pt.Y)) << 32)
 		hMon, _, _ = procMonitorFromPoint.Call(packed, monitorDefaultToNear)
 	}
@@ -299,14 +335,18 @@ func (ov *splashOverlay) computeSplashBounds(target *winRect) winRect {
 	mi.Size = uint32(unsafe.Sizeof(mi))
 	procGetMonitorInfoW.Call(hMon, uintptr(unsafe.Pointer(&mi)))
 	work := mi.Work
+	if (work.Right-work.Left) <= 0 || (work.Bottom-work.Top) <= 0 {
+		return winRect{0, 0, 1920, 1040}
+	}
+	return work
+}
+
+func (ov *splashOverlay) computeSplashBounds(target *winRect) winRect {
+	const shadowPad = 26
+	work := ov.currentMonitorWorkArea(target)
 	workW := work.Right - work.Left
 	workH := work.Bottom - work.Top
-	if workW <= 0 || workH <= 0 {
-		work = winRect{0, 0, 1920, 1040}
-		workW, workH = 1920, 1040
-	}
 
-	// If Codex window rect is known, overlay cleanly matching its frame; otherwise use a refined ~78% centered card.
 	var w, h, left, top int32
 	if target != nil && (target.Right-target.Left) >= 640 && (target.Bottom-target.Top) >= 420 {
 		w = (target.Right - target.Left) + shadowPad*2
@@ -334,7 +374,6 @@ func (ov *splashOverlay) computeSplashBounds(target *winRect) winRect {
 		top = work.Top + (workH-h)/2
 	}
 
-	// Clamp to monitor work area cleanly.
 	if w > workW {
 		w = workW
 	}
@@ -356,13 +395,57 @@ func (ov *splashOverlay) computeSplashBounds(target *winRect) winRect {
 	return winRect{Left: left, Top: top, Right: left + w, Bottom: top + h}
 }
 
+func (ov *splashOverlay) openNameEditorOnUIThread() {
+	if !ov.ready || ov.chromium == nil {
+		ov.pendingEdit = true
+		return
+	}
+	if ov.failsafeTimer != nil {
+		ov.failsafeTimer.Stop()
+		ov.failsafeTimer = nil
+	}
+	ov.pendingEdit = false
+	ov.active = true
+	ov.editing = true
+	ov.busyFlag.Store(true)
+
+	work := ov.currentMonitorWorkArea(nil)
+	workW := work.Right - work.Left
+	workH := work.Bottom - work.Top
+	const dlgW, dlgH int32 = 540, 420
+	left := work.Left + (workW-dlgW)/2
+	top := work.Top + (workH-dlgH)/2
+
+	procSetWindowPos.Call(
+		ov.hwnd,
+		hwndTopmost,
+		uintptr(left),
+		uintptr(top),
+		uintptr(dlgW),
+		uintptr(dlgH),
+		swpShowWindow,
+	)
+	ov.chromium.Resize()
+	_ = ov.chromium.Show()
+	procShowWindow.Call(ov.hwnd, swShow)
+	procSetForegroundWindow.Call(ov.hwnd)
+	ov.chromium.Focus()
+
+	cfg := ov.getSettings()
+	nameJSON, _ := json.Marshal(cfg.Name)
+	script := fmt.Sprintf(`window.__codexSplash && window.__codexSplash.openNameEditor(%s);`, string(nameJSON))
+	ov.chromium.Eval(script)
+}
+
 func (ov *splashOverlay) playNowOnUIThread() {
 	if !ov.ready || ov.chromium == nil {
 		ov.pendingPlay = true
 		return
 	}
 	ov.pendingPlay = false
+	ov.editing = false
 	ov.active = true
+	ov.busyFlag.Store(true)
 	ov.focusAfter = ov.pendingFocus
 
 	bounds := ov.computeSplashBounds(ov.pendingRect)
@@ -387,10 +470,13 @@ func (ov *splashOverlay) playNowOnUIThread() {
 	if cfg.FastMode {
 		fastJS = "true"
 	}
-	script := fmt.Sprintf(`window.__codexSplash && window.__codexSplash.play({ mascot: %q, fastMode: %s });`, cfg.Mascot, fastJS)
+	nameJSON, _ := json.Marshal(cfg.Name)
+	script := fmt.Sprintf(
+		`window.__codexSplash && window.__codexSplash.play({ mascot: %q, fastMode: %s, name: %s });`,
+		cfg.Mascot, fastJS, string(nameJSON),
+	)
 	ov.chromium.Eval(script)
 
-	// Failsafe auto-hide timer so the overlay can never get stuck on screen.
 	if ov.failsafeTimer != nil {
 		ov.failsafeTimer.Stop()
 	}
@@ -404,16 +490,19 @@ func (ov *splashOverlay) hideNowOnUIThread(reason string) {
 		ov.failsafeTimer.Stop()
 		ov.failsafeTimer = nil
 	}
-	if !ov.active {
+	if !ov.active && !ov.editing {
 		return
 	}
 	ov.active = false
+	ov.editing = false
+	ov.busyFlag.Store(false)
+
 	if ov.chromium != nil {
 		_ = ov.chromium.Hide()
 	}
 	procShowWindow.Call(ov.hwnd, swHide)
 
-	if ov.focusAfter {
+	if ov.focusAfter && reason != "cancelEdit" {
 		go func() {
 			time.Sleep(40 * time.Millisecond)
 			focusCodexWindow()

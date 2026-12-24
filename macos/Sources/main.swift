@@ -4,8 +4,10 @@ import WebKit
 // MARK: - Persistent Settings
 
 struct SplashSettings: Codable {
-    var mascot: String = "codex"   // "codex" or "cloud"
+    var name: String = "花海"       // custom greeting name shown after "hello " (empty => "hello!")
+    var mascot: String = "codex"    // "codex" or "cloud"
     var fastMode: Bool = false
+    var triggerOnFocus: Bool = true // also trigger when returning to Codex after >= 8s in another app
     var targetBundleIds: [String] = ["com.openai.codex"]
     var targetAppNames: [String] = ["Codex"]
 
@@ -16,12 +18,23 @@ struct SplashSettings: Codable {
             .appendingPathComponent("settings.json")
     }
 
+    static func sanitizeName(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return String(trimmed.prefix(20))
+    }
+
+    var formattedGreeting: String {
+        let clean = Self.sanitizeName(name)
+        return clean.isEmpty ? "hello！" : "hello \(clean)！"
+    }
+
     static func load() -> SplashSettings {
         guard let data = try? Data(contentsOf: fileURL),
               let decoded = try? JSONDecoder().decode(SplashSettings.self, from: data) else {
             return SplashSettings()
         }
         var cfg = decoded
+        cfg.name = sanitizeName(cfg.name)
         if cfg.mascot != "codex" && cfg.mascot != "cloud" {
             cfg.mascot = "codex"
         }
@@ -86,7 +99,7 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler {
     private let webView: WKWebView
     private var isReady = false
     private var pendingPlay = false
-    private var isActive = false
+    private(set) var isActive = false
     private var failsafeWorkItem: DispatchWorkItem?
     private let getSettings: () -> SplashSettings
     private let onFinished: () -> Void
@@ -132,7 +145,6 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler {
             webView.loadFileURL(resURL, allowingReadAccessTo: resURL.deletingLastPathComponent())
             return
         }
-        // Fallback when running unbundled during local development
         let cwdURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
             .appendingPathComponent("assets/splash.html")
         if FileManager.default.fileExists(atPath: cwdURL.path) {
@@ -144,6 +156,15 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler {
         DispatchQueue.main.async { [weak self] in
             self?.playOnMain()
         }
+    }
+
+    private func encodeJSONString(_ s: String) -> String {
+        if let data = try? JSONSerialization.data(withJSONObject: [s], options: []),
+           let arr = String(data: data, encoding: .utf8),
+           arr.count >= 2 {
+            return String(arr.dropFirst().dropLast())
+        }
+        return "\"\""
     }
 
     private func playOnMain() {
@@ -163,7 +184,8 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler {
         let cfg = getSettings()
         let fastJS = cfg.fastMode ? "true" : "false"
         let mascotJS = cfg.mascot == "cloud" ? "cloud" : "codex"
-        let js = "window.__codexSplash && window.__codexSplash.play({ mascot: '\(mascotJS)', fastMode: \(fastJS) });"
+        let nameJS = encodeJSONString(cfg.name)
+        let js = "window.__codexSplash && window.__codexSplash.play({ mascot: '\(mascotJS)', fastMode: \(fastJS), name: \(nameJS) });"
         webView.evaluateJavaScript(js, completionHandler: nil)
 
         failsafeWorkItem?.cancel()
@@ -231,12 +253,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var suppressUntil = Date.distantPast
     private var lastAutoTrigger = Date.distantPast
+    private var codexAwaySince: Date? = Date().addingTimeInterval(-15)
     private var isPreviewOnly = false
     private var focusCodexOnFinish = false
 
+    private var itemEditName: NSMenuItem!
     private var itemCodexMascot: NSMenuItem!
     private var itemCloudMascot: NSMenuItem!
     private var itemFastMode: NSMenuItem!
+    private var itemTriggerOnFocus: NSMenuItem!
     private var itemAutoStart: NSMenuItem!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -248,6 +273,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let v = args[idx + 1]
             if v == "codex" || v == "cloud" { settings.mascot = v }
         }
+        if let idx = args.firstIndex(of: "--name"), idx + 1 < args.count {
+            settings.name = SplashSettings.sanitizeName(args[idx + 1])
+        }
         if args.contains("--fast") {
             settings.fastMode = true
         }
@@ -256,6 +284,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             getSettings: { [weak self] in self?.settings ?? SplashSettings() },
             onFinished: { [weak self] in
                 guard let self = self else { return }
+                self.suppressUntil = Date().addingTimeInterval(4.0)
                 if self.focusCodexOnFinish {
                     self.focusCodexOnFinish = false
                     self.activateRunningCodex()
@@ -268,7 +297,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         if !isPreviewOnly {
             setupStatusItem()
-            observeCodexLaunch()
+            observeCodexLifecycle()
         }
 
         if isPreviewOnly {
@@ -283,13 +312,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func setupStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = statusItem.button {
-            if let img = NSImage(systemSymbolName: "cloud.fill", accessibilityDescription: "hello 花海！") {
+            if let img = NSImage(systemSymbolName: "cloud.fill", accessibilityDescription: "Hello Codex") {
                 img.isTemplate = true
                 button.image = img
             } else {
                 button.title = "☁️"
             }
-            button.toolTip = "hello 花海！ — Codex 启动动画助手"
+            button.toolTip = "\(settings.formattedGreeting) — Codex 启动动画助手"
         }
 
         let menu = NSMenu()
@@ -301,6 +330,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let previewItem = NSMenuItem(title: "重新预览动画", action: #selector(onPreview), keyEquivalent: "p")
         previewItem.target = self
         menu.addItem(previewItem)
+
+        itemEditName = NSMenuItem(title: "自定义名称...", action: #selector(onEditName), keyEquivalent: "e")
+        itemEditName.target = self
+        menu.addItem(itemEditName)
 
         menu.addItem(.separator())
 
@@ -318,6 +351,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         itemFastMode.target = self
         menu.addItem(itemFastMode)
 
+        itemTriggerOnFocus = NSMenuItem(title: "切回 Codex 前台时也触发", action: #selector(onToggleTriggerOnFocus), keyEquivalent: "")
+        itemTriggerOnFocus.target = self
+        menu.addItem(itemTriggerOnFocus)
+
         itemAutoStart = NSMenuItem(title: "随 Mac 登录启动", action: #selector(onToggleAutoStart), keyEquivalent: "")
         itemAutoStart.target = self
         menu.addItem(itemAutoStart)
@@ -333,13 +370,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func refreshMenuStates() {
+        let nameLabel = settings.name.isEmpty ? "仅 hello！" : settings.name
+        itemEditName?.title = "自定义名称（当前：\(nameLabel)）..."
         itemCodexMascot?.state = (settings.mascot == "codex") ? .on : .off
         itemCloudMascot?.state = (settings.mascot == "cloud") ? .on : .off
         itemFastMode?.state = settings.fastMode ? .on : .off
+        itemTriggerOnFocus?.state = settings.triggerOnFocus ? .on : .off
         itemAutoStart?.state = LaunchAgentManager.isEnabled ? .on : .off
+        statusItem?.button?.toolTip = "\(settings.formattedGreeting) — Codex 启动动画助手"
     }
 
-    private func observeCodexLaunch() {
+    private func observeCodexLifecycle() {
         let nc = NSWorkspace.shared.notificationCenter
         nc.addObserver(
             self,
@@ -351,6 +392,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self,
             selector: #selector(onWorkspaceAppLaunched(_:)),
             name: NSWorkspace.didUnhideApplicationNotification,
+            object: nil
+        )
+        nc.addObserver(
+            self,
+            selector: #selector(onWorkspaceAppActivated(_:)),
+            name: NSWorkspace.didActivateApplicationNotification,
+            object: nil
+        )
+        nc.addObserver(
+            self,
+            selector: #selector(onWorkspaceAppDeactivated(_:)),
+            name: NSWorkspace.didDeactivateApplicationNotification,
             object: nil
         )
     }
@@ -372,18 +425,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return false
     }
 
-    @objc private func onWorkspaceAppLaunched(_ note: Notification) {
-        guard let running = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-              isCodexApp(running) else {
-            return
-        }
+    private func triggerSplashIfAllowed() {
+        guard !overlay.isActive else { return }
         let now = Date()
-        guard now >= suppressUntil, now.timeIntervalSince(lastAutoTrigger) >= 5.0 else {
+        guard now >= suppressUntil, now.timeIntervalSince(lastAutoTrigger) >= 4.0 else {
             return
         }
         lastAutoTrigger = now
         focusCodexOnFinish = true
         overlay.play()
+    }
+
+    @objc private func onWorkspaceAppLaunched(_ note: Notification) {
+        guard let running = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              isCodexApp(running) else {
+            return
+        }
+        codexAwaySince = nil
+        triggerSplashIfAllowed()
+    }
+
+    @objc private func onWorkspaceAppActivated(_ note: Notification) {
+        guard let running = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              isCodexApp(running) else {
+            return
+        }
+        let away = codexAwaySince
+        codexAwaySince = nil
+        if settings.triggerOnFocus, let since = away, Date().timeIntervalSince(since) >= 8.0 {
+            triggerSplashIfAllowed()
+        }
+    }
+
+    @objc private func onWorkspaceAppDeactivated(_ note: Notification) {
+        guard let running = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              isCodexApp(running) else {
+            return
+        }
+        codexAwaySince = Date()
     }
 
     private func resolveCodexAppURL() -> URL? {
@@ -414,7 +493,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func launchCodexWithSplash() {
-        suppressUntil = Date().addingTimeInterval(7.0)
+        suppressUntil = Date().addingTimeInterval(8.0)
         focusCodexOnFinish = true
         overlay.play()
 
@@ -434,14 +513,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func onPreview() {
+        suppressUntil = Date().addingTimeInterval(7.0)
         focusCodexOnFinish = false
         overlay.play()
+    }
+
+    @objc private func onEditName() {
+        suppressUntil = Date().addingTimeInterval(30.0)
+        NSApp.activate(ignoringOtherApps: true)
+
+        let alert = NSAlert()
+        alert.messageText = "自定义开屏名称"
+        alert.informativeText = "输入你的昵称或专属文案（支持中文、英文，留空则显示 hello！），保存后立即预览。"
+        alert.addButton(withTitle: "保存并预览")
+        alert.addButton(withTitle: "取消")
+
+        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        input.stringValue = settings.name
+        input.placeholderString = "例如：花海、codex、yuan、星河"
+        alert.accessoryView = input
+        alert.window.initialFirstResponder = input
+
+        if alert.runModal() == .alertFirstButtonReturn {
+            settings.name = SplashSettings.sanitizeName(input.stringValue)
+            settings.save()
+            refreshMenuStates()
+            suppressUntil = Date().addingTimeInterval(7.0)
+            focusCodexOnFinish = false
+            overlay.play()
+        } else {
+            suppressUntil = Date().addingTimeInterval(2.0)
+        }
     }
 
     @objc private func onSelectCodexMascot() {
         settings.mascot = "codex"
         settings.save()
         refreshMenuStates()
+        suppressUntil = Date().addingTimeInterval(7.0)
         focusCodexOnFinish = false
         overlay.play()
     }
@@ -450,12 +559,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settings.mascot = "cloud"
         settings.save()
         refreshMenuStates()
+        suppressUntil = Date().addingTimeInterval(7.0)
         focusCodexOnFinish = false
         overlay.play()
     }
 
     @objc private func onToggleFastMode() {
         settings.fastMode.toggle()
+        settings.save()
+        refreshMenuStates()
+    }
+
+    @objc private func onToggleTriggerOnFocus() {
+        settings.triggerOnFocus.toggle()
         settings.save()
         refreshMenuStates()
     }

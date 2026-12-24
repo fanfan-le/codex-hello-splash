@@ -83,15 +83,16 @@ const (
 	menuOpenCodex      = 1001
 	menuPreview        = 1002
 	menuEditName       = 1003
-	menuFontSignature  = 1004
-	menuFontCursive    = 1005
-	menuFontApple      = 1006
-	menuMascotCodex    = 1007
-	menuMascotCloud    = 1008
-	menuFastMode       = 1009
-	menuTriggerOnFocus = 1010
-	menuAutoStart      = 1011
-	menuExit           = 1012
+	menuFontAutograph  = 1004
+	menuFontWhisper    = 1005
+	menuFontCursive    = 1006
+	menuFontApple      = 1007
+	menuMascotCodex    = 1008
+	menuMascotCloud    = 1009
+	menuFastMode       = 1010
+	menuTriggerOnFocus = 1011
+	menuAutoStart      = 1012
+	menuExit           = 1013
 )
 
 var (
@@ -299,18 +300,22 @@ func (a *appState) showTrayMenu() {
 	appendItem(mfString, menuEditName, "自定义名称（当前："+nameLabel+"）...")
 	appendItem(mfSeparator, 0, "")
 
-	fSigFlags := uintptr(mfString)
+	fAutoFlags := uintptr(mfString)
+	fWhispFlags := uintptr(mfString)
 	fCurFlags := uintptr(mfString)
 	fAppFlags := uintptr(mfString)
 	switch cfg.FontStyle {
+	case "whisper":
+		fWhispFlags |= mfChecked
 	case "cursive":
 		fCurFlags |= mfChecked
 	case "apple":
 		fAppFlags |= mfChecked
 	default:
-		fSigFlags |= mfChecked
+		fAutoFlags |= mfChecked
 	}
-	appendItem(fSigFlags, menuFontSignature, "字体：俊逸签名体（龙藏）")
+	appendItem(fAutoFlags, menuFontAutograph, "字体：流光斜体手写（推荐）")
+	appendItem(fWhispFlags, menuFontWhisper, "字体：优雅钢笔签名（龙藏）")
 	appendItem(fCurFlags, menuFontCursive, "字体：飘逸草书签名（毛草）")
 	appendItem(fAppFlags, menuFontApple, "字体：苹果极细体")
 	appendItem(mfSeparator, 0, "")
@@ -392,8 +397,14 @@ func (a *appState) handleMenuCommand(id uint32) {
 			a.watcher.suppressNext(60 * time.Second)
 		}
 		a.overlay.requestEditName()
-	case menuFontSignature:
-		a.updateSettings(func(c *Settings) { c.FontStyle = "signature" })
+	case menuFontAutograph:
+		a.updateSettings(func(c *Settings) { c.FontStyle = "autograph" })
+		if a.watcher != nil {
+			a.watcher.suppressNext(7 * time.Second)
+		}
+		a.overlay.requestPlay(nil, false)
+	case menuFontWhisper:
+		a.updateSettings(func(c *Settings) { c.FontStyle = "whisper" })
 		if a.watcher != nil {
 			a.watcher.suppressNext(7 * time.Second)
 		}
@@ -529,6 +540,7 @@ func main() {
 	previewOnce := flag.Bool("preview", false, "play splash preview once and exit")
 	launchNow := flag.Bool("launch", false, "launch Codex with splash animation immediately")
 	mascotFlag := flag.String("mascot", "", "override mascot for this run: codex or cloud")
+	fontFlag := flag.String("font", "", "override font style: autograph, whisper, cursive, or apple")
 	nameFlag := flag.String("name", "\x00", "override display name for this run (pass empty string for pure hello!)")
 	fastFlag := flag.Bool("fast", false, "use fast playback for this run")
 	flag.Parse()
@@ -544,6 +556,9 @@ func main() {
 	cfg := loadSettings()
 	if *mascotFlag == "codex" || *mascotFlag == "cloud" {
 		cfg.Mascot = *mascotFlag
+	}
+	if *fontFlag == "autograph" || *fontFlag == "whisper" || *fontFlag == "cursive" || *fontFlag == "apple" {
+		cfg.FontStyle = *fontFlag
 	}
 	if *nameFlag != "\x00" {
 		cfg.Name = sanitizeName(*nameFlag)

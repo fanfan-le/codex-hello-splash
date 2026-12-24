@@ -4,11 +4,11 @@ import WebKit
 // MARK: - Persistent Settings
 
 struct SplashSettings: Codable {
-    var name: String = "codex"          // custom greeting name shown after "hello " (empty => "hello!")
-    var fontStyle: String = "signature" // "signature" (Long Cang), "cursive" (Liu Jian Mao Cao), or "apple"
-    var mascot: String = "codex"        // "codex" or "cloud"
+    var name: String = "codex"           // custom greeting name shown after "hello " (empty => "hello!")
+    var fontStyle: String = "autograph"  // "autograph" (default), "whisper", "cursive", or "apple"
+    var mascot: String = "codex"         // "codex" or "cloud"
     var fastMode: Bool = false
-    var triggerOnFocus: Bool = true // also trigger when returning to Codex after >= 8s in another app
+    var triggerOnFocus: Bool = false     // disabled by default: only trigger on real launch/reopen
     var targetBundleIds: [String] = ["com.openai.codex"]
     var targetAppNames: [String] = ["Codex"]
 
@@ -42,8 +42,9 @@ struct SplashSettings: Codable {
         }
         var cfg = decoded
         cfg.name = sanitizeName(cfg.name)
-        if cfg.fontStyle != "signature" && cfg.fontStyle != "cursive" && cfg.fontStyle != "apple" {
-            cfg.fontStyle = "signature"
+        if cfg.fontStyle == "signature" { cfg.fontStyle = "whisper" }
+        if !["autograph", "whisper", "cursive", "apple"].contains(cfg.fontStyle) {
+            cfg.fontStyle = "autograph"
         }
         if cfg.mascot != "codex" && cfg.mascot != "cloud" {
             cfg.mascot = "codex"
@@ -194,7 +195,7 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler {
         let cfg = getSettings()
         let fastJS = cfg.fastMode ? "true" : "false"
         let mascotJS = cfg.mascot == "cloud" ? "cloud" : "codex"
-        let fontJS = (cfg.fontStyle == "cursive" || cfg.fontStyle == "apple") ? cfg.fontStyle : "signature"
+        let fontJS = ["autograph", "whisper", "cursive", "apple"].contains(cfg.fontStyle) ? cfg.fontStyle : "autograph"
         let nameJS = encodeJSONString(cfg.name)
         let js = "window.__codexSplash && window.__codexSplash.play({ mascot: '\(mascotJS)', fastMode: \(fastJS), name: \(nameJS), fontStyle: '\(fontJS)' });"
         webView.evaluateJavaScript(js, completionHandler: nil)
@@ -245,7 +246,7 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler {
         case "ready":
             isReady = true
             let cfg = getSettings()
-            let fontJS = (cfg.fontStyle == "cursive" || cfg.fontStyle == "apple") ? cfg.fontStyle : "signature"
+            let fontJS = ["autograph", "whisper", "cursive", "apple"].contains(cfg.fontStyle) ? cfg.fontStyle : "autograph"
             let nameJS = encodeJSONString(cfg.name)
             webView.evaluateJavaScript("window.__codexSplash && window.__codexSplash.prefetch({ name: \(nameJS), fontStyle: '\(fontJS)' });", completionHandler: nil)
             if pendingPlay {
@@ -273,7 +274,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var focusCodexOnFinish = false
 
     private var itemEditName: NSMenuItem!
-    private var itemFontSignature: NSMenuItem!
+    private var itemFontAutograph: NSMenuItem!
+    private var itemFontWhisper: NSMenuItem!
     private var itemFontCursive: NSMenuItem!
     private var itemFontApple: NSMenuItem!
     private var itemCodexMascot: NSMenuItem!
@@ -293,6 +295,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if let idx = args.firstIndex(of: "--name"), idx + 1 < args.count {
             settings.name = SplashSettings.sanitizeName(args[idx + 1])
+        }
+        if let idx = args.firstIndex(of: "--font"), idx + 1 < args.count {
+            let f = args[idx + 1]
+            if ["autograph", "whisper", "cursive", "apple"].contains(f) { settings.fontStyle = f }
         }
         if args.contains("--fast") {
             settings.fastMode = true
@@ -355,9 +361,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(.separator())
 
-        itemFontSignature = NSMenuItem(title: "字体：俊逸签名体（龙藏）", action: #selector(onSelectFontSignature), keyEquivalent: "")
-        itemFontSignature.target = self
-        menu.addItem(itemFontSignature)
+        itemFontAutograph = NSMenuItem(title: "字体：流光斜体手写（推荐）", action: #selector(onSelectFontAutograph), keyEquivalent: "")
+        itemFontAutograph.target = self
+        menu.addItem(itemFontAutograph)
+
+        itemFontWhisper = NSMenuItem(title: "字体：优雅钢笔签名（龙藏）", action: #selector(onSelectFontWhisper), keyEquivalent: "")
+        itemFontWhisper.target = self
+        menu.addItem(itemFontWhisper)
 
         itemFontCursive = NSMenuItem(title: "字体：飘逸草书签名（毛草）", action: #selector(onSelectFontCursive), keyEquivalent: "")
         itemFontCursive.target = self
@@ -404,7 +414,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func refreshMenuStates() {
         let nameLabel = settings.name.isEmpty ? "仅 hello！" : settings.name
         itemEditName?.title = "自定义名称（当前：\(nameLabel)）..."
-        itemFontSignature?.state = (settings.fontStyle == "signature") ? .on : .off
+        itemFontAutograph?.state = (settings.fontStyle == "autograph") ? .on : .off
+        itemFontWhisper?.state = (settings.fontStyle == "whisper") ? .on : .off
         itemFontCursive?.state = (settings.fontStyle == "cursive") ? .on : .off
         itemFontApple?.state = (settings.fontStyle == "apple") ? .on : .off
         itemCodexMascot?.state = (settings.mascot == "codex") ? .on : .off
@@ -581,8 +592,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    @objc private func onSelectFontSignature() {
-        settings.fontStyle = "signature"
+    @objc private func onSelectFontAutograph() {
+        settings.fontStyle = "autograph"
+        settings.save()
+        refreshMenuStates()
+        suppressUntil = Date().addingTimeInterval(7.0)
+        focusCodexOnFinish = false
+        overlay.play()
+    }
+
+    @objc private func onSelectFontWhisper() {
+        settings.fontStyle = "whisper"
         settings.save()
         refreshMenuStates()
         suppressUntil = Date().addingTimeInterval(7.0)

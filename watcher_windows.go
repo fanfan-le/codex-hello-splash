@@ -240,13 +240,14 @@ func (w *codexWatcher) tryFire(rect winRect) {
 }
 
 func (w *codexWatcher) loop() {
-	// Track visible (non-minimized) state & foreground away duration independently.
-	_, wasVisible, _ := findCodexMainWindow()
+	// Track whether a Codex window is already open or minimized so plain window switching
+	// or minimizing/restoring does NOT re-trigger. Only real launch or close-to-tray reopen fires!
+	_, initVisible, initMinimized := findCodexMainWindow()
+	wasPresent := initVisible || initMinimized
 	_, wasForeground := isForegroundCodex()
-	// Start as "already away" if Codex is not currently focused, so clicking Codex right after starting helper works immediately!
-	awaySince := time.Now().Add(-15 * time.Second)
-	if wasForeground {
-		awaySince = time.Time{}
+	awaySince := time.Time{}
+	if !wasForeground {
+		awaySince = time.Now()
 	}
 
 	ticker := time.NewTicker(220 * time.Millisecond)
@@ -261,14 +262,15 @@ func (w *codexWatcher) loop() {
 				continue
 			}
 
-			info, visible, _ := findCodexMainWindow()
+			info, visible, minimized := findCodexMainWindow()
+			nowPresent := visible || minimized
 			fgInfo, isFg := isForegroundCodex()
 
-			// 1) Cold launch, close-to-tray reopen, OR taskbar minimized-window restore!
-			if visible && !wasVisible {
-				logDebug("watcher detected Codex visible transition")
+			// 1) Trigger ONLY on real Codex launch or reopen after being closed (not on taskbar minimize/restore).
+			if visible && !wasPresent {
+				logDebug("watcher detected Codex launch/reopen")
 				w.tryFire(info.Rect)
-				wasVisible = true
+				wasPresent = true
 				wasForeground = isFg
 				if isFg {
 					awaySince = time.Time{}
@@ -276,11 +278,11 @@ func (w *codexWatcher) loop() {
 				continue
 			}
 
-			// 2) Optional return-to-foreground trigger: user switches back to Codex after >= 8s in another app.
+			// 2) Optional opt-in foreground return trigger (disabled by default).
 			if isFg && !wasForeground {
 				if w.getSettings != nil && w.getSettings().TriggerOnFocus {
 					if !awaySince.IsZero() && time.Since(awaySince) >= 8*time.Second {
-						logDebug("watcher detected Codex foreground return after away>=8s")
+						logDebug("watcher detected Codex foreground return (opt-in)")
 						w.tryFire(fgInfo.Rect)
 					}
 				}
@@ -289,7 +291,7 @@ func (w *codexWatcher) loop() {
 				awaySince = time.Now()
 			}
 
-			wasVisible = visible
+			wasPresent = nowPresent
 			wasForeground = isFg
 		}
 	}

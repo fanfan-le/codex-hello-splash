@@ -134,6 +134,7 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler {
     private let webView: WKWebView
     private var isReady = false
     private var pendingPlay = false
+    private var pendingTargetRect: NSRect?
     private var playSeq: UInt64 = 0
     private var revealedForSeq: UInt64 = 0
     private(set) var isActive = false
@@ -193,8 +194,9 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler {
         }
     }
 
-    func play() {
+    func play(targetRect: NSRect? = nil) {
         DispatchQueue.main.async { [weak self] in
+            self?.pendingTargetRect = targetRect
             self?.playOnMain()
         }
     }
@@ -213,7 +215,7 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler {
             pendingPlay = true
             return
         }
-        guard let screen = targetScreen() else {
+        guard let layout = computeBounds(targetRect: pendingTargetRect) else {
             return
         }
         pendingPlay = false
@@ -221,7 +223,8 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler {
         playSeq &+= 1
         let currentSeq = playSeq
 
-        let frame = computeCardFrame(on: screen)
+        let frame = layout.frame
+        let fitJS = layout.fitWindow ? "true" : "false"
         panel.setFrame(frame, display: false)
         webView.frame = NSRect(origin: .zero, size: frame.size)
 
@@ -230,7 +233,7 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler {
         let mascotJS = cfg.mascot == "cloud" ? "cloud" : "codex"
         let fontJS = ["autograph", "whisper", "cursive", "apple"].contains(cfg.fontStyle) ? cfg.fontStyle : "autograph"
         let nameJS = encodeJSONString(cfg.name)
-        let js = "window.__codexSplash && window.__codexSplash.play({ mascot: '\(mascotJS)', fastMode: \(fastJS), name: \(nameJS), fontStyle: '\(fontJS)' });"
+        let js = "window.__codexSplash && window.__codexSplash.play({ mascot: '\(mascotJS)', fastMode: \(fastJS), name: \(nameJS), fontStyle: '\(fontJS)', fitWindow: \(fitJS) });"
         webView.evaluateJavaScript(js, completionHandler: nil)
 
         // Wait for JS "frameReady" before revealing so stale/unresized frames never flash,
@@ -278,16 +281,43 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler {
         return NSScreen.main ?? NSScreen.screens.first
     }
 
-    private func computeCardFrame(on screen: NSScreen) -> NSRect {
+    private func screenContaining(_ rect: NSRect) -> NSScreen? {
+        var bestScreen: NSScreen?
+        var bestArea: CGFloat = 0
+        for screen in NSScreen.screens {
+            let inter = screen.frame.intersection(rect)
+            let area = inter.isNull ? 0 : inter.width * inter.height
+            if area > bestArea {
+                bestArea = area
+                bestScreen = screen
+            }
+        }
+        return bestScreen ?? targetScreen()
+    }
+
+    private func computeBounds(targetRect: NSRect?) -> (frame: NSRect, fitWindow: Bool)? {
+        // When overlaying a real Codex main window, match its exact bounds edge-to-edge (matching Windows).
+        if let target = targetRect, target.width >= 720, target.height >= 520 {
+            guard let screen = screenContaining(target) else { return nil }
+            let isFullScreen = target.width >= screen.frame.width - 4 && target.height >= screen.frame.height - 4
+            let limit = isFullScreen ? screen.frame : screen.visibleFrame
+            let clamped = target.intersection(limit)
+            if !clamped.isNull, clamped.width >= 720, clamped.height >= 520 {
+                return (clamped.integral, true)
+            }
+        }
+
+        // Standalone preview mode: proportional centered floating card without cramped pixel caps.
+        guard let screen = targetScreen() else { return nil }
         let vis = screen.visibleFrame
         let pad: CGFloat = 26
-        let cardW = min(max(vis.width * 0.76, 760), 1160)
-        let cardH = min(max(vis.height * 0.78, 480), 740)
+        let cardW = max(vis.width * 0.72, 780)
+        let cardH = max(vis.height * 0.76, 500)
         let totalW = min(cardW + pad * 2, vis.width)
         let totalH = min(cardH + pad * 2, vis.height)
         let x = vis.origin.x + (vis.width - totalW) * 0.5
         let y = vis.origin.y + (vis.height - totalH) * 0.5
-        return NSRect(x: x.rounded(), y: y.rounded(), width: totalW.rounded(), height: totalH.rounded())
+        return (NSRect(x: x.rounded(), y: y.rounded(), width: totalW.rounded(), height: totalH.rounded()), false)
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -526,30 +556,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
     }
 
-    // Check layer-0 normal window existence without reading kCGWindowName (no Screen Recording TCC needed).
-    private func hasVisibleWindow(for pid: pid_t) -> Bool {
+    // Find the main layer-0 window bounds in AppKit screen coordinates without reading kCGWindowName
+    // (no Screen Recording TCC needed). Filters out small tray popovers / quick bars (< 720x520).
+    private func findMainWindowFrame(for pid: pid_t) -> NSRect? {
         let opts: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
-        guard let list = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) as? [[String: Any]] else {
-            return false
+        guard let list = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) as? [[String: Any]],
+              let primaryHeight = NSScreen.screens.first?.frame.height else {
+            return nil
         }
+        var bestRect: NSRect?
+        var bestArea: CGFloat = 0
         for info in list {
             guard (info[kCGWindowOwnerPID as String] as? Int32) == pid,
                   (info[kCGWindowLayer as String] as? Int) == 0,
                   let bounds = info[kCGWindowBounds as String] as? [String: Any],
-                  let w = bounds["Width"] as? Double,
-                  let h = bounds["Height"] as? Double,
-                  w >= 260, h >= 200 else {
+                  let qx = bounds["X"] as? Double,
+                  let qy = bounds["Y"] as? Double,
+                  let qw = bounds["Width"] as? Double,
+                  let qh = bounds["Height"] as? Double,
+                  qw >= 720, qh >= 520 else {
                 continue
             }
-            return true
+            let area = CGFloat(qw * qh)
+            if area > bestArea {
+                bestArea = area
+                let appY = primaryHeight - CGFloat(qy + qh)
+                bestRect = NSRect(x: CGFloat(qx), y: appY, width: CGFloat(qw), height: CGFloat(qh))
+            }
         }
-        return false
+        return bestRect
+    }
+
+    private func findCodexMainWindowFrame() -> NSRect? {
+        for app in NSWorkspace.shared.runningApplications where isCodexApp(app) {
+            if let rect = findMainWindowFrame(for: app.processIdentifier) {
+                return rect
+            }
+        }
+        return nil
+    }
+
+    private func hasVisibleWindow(for pid: pid_t) -> Bool {
+        return findMainWindowFrame(for: pid) != nil
     }
 
     private func hasVisibleCodexWindow() -> Bool {
-        return NSWorkspace.shared.runningApplications.contains {
-            isCodexApp($0) && hasVisibleWindow(for: $0.processIdentifier)
-        }
+        return findCodexMainWindowFrame() != nil
     }
 
     private func isCodexApp(_ app: NSRunningApplication) -> Bool {
@@ -569,7 +621,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return false
     }
 
-    private func triggerSplashIfAllowed() {
+    private func triggerSplashIfAllowed(targetRect: NSRect? = nil) {
         guard !overlay.isActive else { return }
         let now = Date()
         guard now >= suppressUntil, now.timeIntervalSince(lastAutoTrigger) >= 4.0 else {
@@ -577,7 +629,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         lastAutoTrigger = now
         focusCodexOnFinish = true
-        overlay.play()
+        overlay.play(targetRect: targetRect ?? findCodexMainWindowFrame())
+    }
+
+    private func triggerWhenMainWindowAppears(pid: pid_t, remainingAttempts: Int) {
+        if let rect = findMainWindowFrame(for: pid) {
+            codexHadVisibleWindow = true
+            triggerSplashIfAllowed(targetRect: rect)
+            return
+        }
+        if remainingAttempts <= 0 {
+            triggerSplashIfAllowed(targetRect: nil)
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
+            self?.triggerWhenMainWindowAppears(pid: pid, remainingAttempts: remainingAttempts - 1)
+        }
     }
 
     @objc private func onWorkspaceAppLaunched(_ note: Notification) {
@@ -587,7 +654,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         codexAwaySince = nil
         codexHadVisibleWindow = true
-        triggerSplashIfAllowed()
+        triggerWhenMainWindowAppears(pid: running.processIdentifier, remainingAttempts: 6)
     }
 
     @objc private func onWorkspaceAppActivated(_ note: Notification) {
@@ -604,17 +671,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Handle macOS Dock reopen after closing the last Codex window with red X (process stayed alive).
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
                 guard let self = self else { return }
-                if self.hasVisibleWindow(for: pid) {
+                if let rect = self.findMainWindowFrame(for: pid) {
                     self.codexHadVisibleWindow = true
-                    self.triggerSplashIfAllowed()
+                    self.triggerSplashIfAllowed(targetRect: rect)
                 }
             }
             return
         }
 
-        codexHadVisibleWindow = hasVisibleWindow(for: pid)
+        let currentRect = findMainWindowFrame(for: pid)
+        codexHadVisibleWindow = (currentRect != nil)
         if settings.triggerOnFocus, let since = away, Date().timeIntervalSince(since) >= 8.0 {
-            triggerSplashIfAllowed()
+            triggerSplashIfAllowed(targetRect: currentRect)
         }
     }
 
@@ -666,7 +734,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func launchCodexWithSplash() {
         suppressUntil = Date().addingTimeInterval(8.0)
         focusCodexOnFinish = true
-        overlay.play()
+        overlay.play(targetRect: findCodexMainWindowFrame())
 
         if let appURL = resolveCodexAppURL() {
             let config = NSWorkspace.OpenConfiguration()

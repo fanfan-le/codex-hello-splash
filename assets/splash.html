@@ -1900,6 +1900,9 @@
     releaseApp() {
       state.appReleased = true;
     },
+    setFitWindow(fit) {
+      document.body.classList.toggle('fit-window', !!fit);
+    },
     prefetch(opts = {}) {
       const n = typeof opts.name === 'string' ? opts.name : state.name;
       const fs = FONT_STYLES.includes(opts.fontStyle) ? opts.fontStyle : state.fontStyle;

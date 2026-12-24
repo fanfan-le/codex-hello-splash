@@ -6,6 +6,20 @@
 
 一款独立运行的 **Windows 系统托盘 / macOS 菜单栏**开屏启动动画小助手，**不修改原版 Codex 客户端任何文件**。每次打开或切回 Codex 时，弹出参考 Apple 初始化「Hello」风格的无边框圆角极光毛玻璃开屏动画：
 
+## 🎬 效果演示（60fps 实机动画）
+
+<p align="center">
+  <img src="docs/media/demo-preview.gif" width="760" alt="Hello Codex 60fps 开屏动画演示" />
+</p>
+
+<p align="center">
+  <a href="docs/media/Hello-Codex-Demo-16x9.mp4"><b>▶ 观看 / 下载 16:9 横屏 60fps 完整有声版（1080p MP4）</b></a>
+  &nbsp;·&nbsp;
+  <a href="docs/media/Hello-Codex-Douyin-9x16.mp4"><b>📱 下载 9:16 抖音竖屏 60fps 版（1080×1920 MP4）</b></a>
+  &nbsp;·&nbsp;
+  <a href="docs/media/Hello-Codex-Douyin-Cover.png"><b>🖼 抖音竖屏封面图</b></a>
+</p>
+
 1. **4 套手写签名 / 苹果风字体自由选**：默认 **流光斜体手写体**（复刻参考图约 11° 前倾单线连笔 + 半透明珍珠白通透质感，英文 `Sacramento` / 中文 `Zen Kurenaido + 霞鹜文楷极细`，无多余下划线），并内置 **优雅钢笔签名（Whisper + 龙藏）**、**飘逸草书签名（Allura + 刘建毛草）**、**苹果极细体** 随时一键切换；支持**自由自定义任意中英文名称或完整问候语**。
 2. **四区流动极光毛玻璃背景**：薄荷青、薰衣草紫、暖香槟蜜桃斜向高光与皇家钴蓝平滑融合 + 抗色带细颗粒质感。
 3. **感叹号流光变形 & 双 3D 图案一键切换**：
@@ -110,6 +124,8 @@ codex-hello-splash/
 │   ├── splash.html            # 双端共用单源开屏动画（内嵌 Apple Hello 风格手写字体）
 │   ├── icon.ico               # Windows 多尺寸托盘图标
 │   └── icon.png               # 512×512 透明源图标（macOS 自动生成 .icns）
+├── docs/
+│   └── media/                 # 60fps 横屏演示视频、9:16 抖音竖屏版、封面图与 README 动图预览
 ├── Hello-Codex-Preview.html   # 开箱即看的独立浏览器预览页
 ├── AGENT_INSTALL.md           # 供 AI Agent 自动执行的双端标准安装/卸载指引
 ├── main_windows.go            # Windows 托盘常驻、单实例锁与右键菜单

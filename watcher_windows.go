@@ -25,6 +25,9 @@ var (
 	procIsWindowVisible          = modUser32W.NewProc("IsWindowVisible")
 	procIsIconic                 = modUser32W.NewProc("IsIconic")
 	procGetWindowRect            = modUser32W.NewProc("GetWindowRect")
+	procGetWindowLongW           = modUser32W.NewProc("GetWindowLongW")
+	procGetWindow                = modUser32W.NewProc("GetWindow")
+	procGetWindowTextLengthW     = modUser32W.NewProc("GetWindowTextLengthW")
 	procGetWindowThreadProcessId = modUser32W.NewProc("GetWindowThreadProcessId")
 	procGetForegroundWindow      = modUser32W.NewProc("GetForegroundWindow")
 	procSetForegroundWindow      = modUser32W.NewProc("SetForegroundWindow")
@@ -204,7 +207,34 @@ func isWindowCloaked(hwnd uintptr) bool {
 	return r == 0 && cloaked != 0
 }
 
-// isForegroundCodex returns true if the currently focused top-level window belongs to OpenAI Codex.
+// isMainCodexAppWindow filters out Codex tray popovers, quick bars, and untitled companion
+// windows so only the genuine top-level main Codex workspace window triggers the splash.
+func isMainCodexAppWindow(hwnd uintptr) bool {
+	const (
+		gwlStyle       = ^uintptr(15) // -16
+		gwlExStyle     = ^uintptr(19) // -20
+		gwOwner        = 4
+		wsMinimizeBox  = 0x00020000
+		wsExTopmostBit = 0x00000008
+		wsExToolWinBit = 0x00000080
+	)
+	owner, _, _ := procGetWindow.Call(hwnd, gwOwner)
+	if owner != 0 {
+		return false
+	}
+	exStyle, _, _ := procGetWindowLongW.Call(hwnd, gwlExStyle)
+	if (exStyle&wsExToolWinBit) != 0 || (exStyle&wsExTopmostBit) != 0 {
+		return false
+	}
+	style, _, _ := procGetWindowLongW.Call(hwnd, gwlStyle)
+	if (style & wsMinimizeBox) == 0 {
+		return false
+	}
+	titleLen, _, _ := procGetWindowTextLengthW.Call(hwnd)
+	return titleLen > 0
+}
+
+// isForegroundCodex returns true if the currently focused top-level window is the main OpenAI Codex window.
 func isForegroundCodex() (codexWindowInfo, bool) {
 	fg, _, _ := procGetForegroundWindow.Call()
 	if fg == 0 {
@@ -218,15 +248,18 @@ func isForegroundCodex() (codexWindowInfo, bool) {
 	if !isCodexImagePath(getProcessImagePath(pid)) {
 		return codexWindowInfo{}, false
 	}
+	if !isMainCodexAppWindow(fg) {
+		return codexWindowInfo{}, false
+	}
 	var rc winRect
 	procGetWindowRect.Call(fg, uintptr(unsafe.Pointer(&rc)))
-	if (rc.Right-rc.Left) < 420 || (rc.Bottom-rc.Top) < 300 {
+	if (rc.Right-rc.Left) < 720 || (rc.Bottom-rc.Top) < 520 {
 		return codexWindowInfo{}, false
 	}
 	return codexWindowInfo{HWND: fg, PID: pid, Rect: rc}, true
 }
 
-// findCodexMainWindow scans top-level windows to locate the active OpenAI Codex window.
+// findCodexMainWindow scans top-level windows to locate the active OpenAI Codex main workspace window.
 func findCodexMainWindow() (info codexWindowInfo, visible bool, minimized bool) {
 	pidCache := make(map[uint32]bool)
 	var found codexWindowInfo
@@ -257,6 +290,10 @@ func findCodexMainWindow() (info codexWindowInfo, visible bool, minimized bool) 
 			return 1
 		}
 
+		if !isMainCodexAppWindow(hwnd) {
+			return 1
+		}
+
 		iconic, _, _ := procIsIconic.Call(hwnd)
 		if iconic != 0 {
 			foundMin = true
@@ -268,7 +305,7 @@ func findCodexMainWindow() (info codexWindowInfo, visible bool, minimized bool) 
 		procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
 		w := rc.Right - rc.Left
 		h := rc.Bottom - rc.Top
-		if w >= 420 && h >= 300 {
+		if w >= 720 && h >= 520 {
 			found = codexWindowInfo{HWND: hwnd, PID: pid, Rect: rc}
 			foundVisible = true
 			return 0

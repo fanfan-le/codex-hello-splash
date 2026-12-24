@@ -366,70 +366,55 @@ func (ov *splashOverlay) currentMonitorWorkArea(target *winRect) winRect {
 	return work
 }
 
-func (ov *splashOverlay) computeSplashBounds(target *winRect) winRect {
+func (ov *splashOverlay) computeSplashBounds(target *winRect) (bounds winRect, fitWindow bool) {
 	const shadowPad = 26
 	work := ov.currentMonitorWorkArea(target)
 	workW := work.Right - work.Left
 	workH := work.Bottom - work.Top
 
-	var w, h, left, top int32
-	if target != nil && (target.Right-target.Left) >= 640 && (target.Bottom-target.Top) >= 420 {
-		// Inset slightly inside Codex's frame (like a floating Apple Hello card) so Codex stays
-		// un-occluded and paints its workspace smoothly behind the splash.
-		tw := target.Right - target.Left
-		th := target.Bottom - target.Top
-		cardW := int32(float64(tw) * 0.90)
-		cardH := int32(float64(th) * 0.88)
-		if cardW > 1180 {
-			cardW = 1180
+	// When overlaying a real Codex main window, cover 100% of Codex's exact window bounds edge-to-edge
+	// (WS_EX_LAYERED + LWA_ALPHA=254 ensures Chromium still paints Codex at full speed behind it!).
+	if target != nil && (target.Right-target.Left) >= 720 && (target.Bottom-target.Top) >= 520 {
+		left := target.Left
+		top := target.Top
+		right := target.Right
+		bottom := target.Bottom
+		if left < work.Left {
+			left = work.Left
 		}
-		if cardH > 780 {
-			cardH = 780
+		if top < work.Top {
+			top = work.Top
 		}
-		w = cardW + shadowPad*2
-		h = cardH + shadowPad*2
-		left = target.Left + (tw-w)/2
-		top = target.Top + (th-h)/2
-	} else {
-		cardW := int32(float64(workW) * 0.74)
-		cardH := int32(float64(workH) * 0.78)
-		if cardW > 1180 {
-			cardW = 1180
+		if right > work.Right {
+			right = work.Right
 		}
-		if cardW < 760 {
-			cardW = 760
+		if bottom > work.Bottom {
+			bottom = work.Bottom
 		}
-		if cardH > 760 {
-			cardH = 760
-		}
-		if cardH < 480 {
-			cardH = 480
-		}
-		w = cardW + shadowPad*2
-		h = cardH + shadowPad*2
-		left = work.Left + (workW-w)/2
-		top = work.Top + (workH-h)/2
+		return winRect{Left: left, Top: top, Right: right, Bottom: bottom}, true
 	}
 
+	// Standalone preview mode (not attached to Codex window): proportional centered floating card
+	// scaling cleanly across 1080p, 2K, and 4K displays without cramped pixel caps.
+	cardW := int32(float64(workW) * 0.72)
+	cardH := int32(float64(workH) * 0.76)
+	if cardW < 780 {
+		cardW = 780
+	}
+	if cardH < 500 {
+		cardH = 500
+	}
+	w := cardW + shadowPad*2
+	h := cardH + shadowPad*2
 	if w > workW {
 		w = workW
 	}
 	if h > workH {
 		h = workH
 	}
-	if left < work.Left {
-		left = work.Left
-	}
-	if top < work.Top {
-		top = work.Top
-	}
-	if left+w > work.Right {
-		left = work.Right - w
-	}
-	if top+h > work.Bottom {
-		top = work.Bottom - h
-	}
-	return winRect{Left: left, Top: top, Right: left + w, Bottom: top + h}
+	left := work.Left + (workW-w)/2
+	top := work.Top + (workH-h)/2
+	return winRect{Left: left, Top: top, Right: left + w, Bottom: top + h}, false
 }
 
 func (ov *splashOverlay) openNameEditorOnUIThread() {
@@ -504,7 +489,7 @@ func (ov *splashOverlay) playNowOnUIThread() {
 	ov.busyFlag.Store(true)
 	ov.focusAfter = ov.pendingFocus
 
-	bounds := ov.computeSplashBounds(ov.pendingRect)
+	bounds, fitWindow := ov.computeSplashBounds(ov.pendingRect)
 	w := bounds.Right - bounds.Left
 	h := bounds.Bottom - bounds.Top
 
@@ -526,6 +511,10 @@ func (ov *splashOverlay) playNowOnUIThread() {
 	if cfg.FastMode {
 		fastJS = "true"
 	}
+	fitJS := "false"
+	if fitWindow {
+		fitJS = "true"
+	}
 	holdJS := "false"
 	if ov.focusAfter {
 		holdJS = "true"
@@ -535,8 +524,8 @@ func (ov *splashOverlay) playNowOnUIThread() {
 	}
 	nameJSON, _ := json.Marshal(cfg.Name)
 	script := fmt.Sprintf(
-		`window.__codexSplash && window.__codexSplash.play({ mascot: %q, fastMode: %s, name: %s, fontStyle: %q, holdForApp: %s });`,
-		cfg.Mascot, fastJS, string(nameJSON), cfg.FontStyle, holdJS,
+		`window.__codexSplash && window.__codexSplash.play({ mascot: %q, fastMode: %s, name: %s, fontStyle: %q, holdForApp: %s, fitWindow: %s });`,
+		cfg.Mascot, fastJS, string(nameJSON), cfg.FontStyle, holdJS, fitJS,
 	)
 	ov.chromium.Eval(script)
 

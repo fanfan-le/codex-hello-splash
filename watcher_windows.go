@@ -279,61 +279,82 @@ func isForegroundCodex() (codexWindowInfo, bool) {
 	return codexWindowInfo{HWND: fg, PID: pid, Rect: rc}, true
 }
 
+var (
+	enumCodexMu       sync.Mutex
+	enumCodexOnce     sync.Once
+	enumCodexCallback uintptr
+	enumCodexState    struct {
+		pidCache     map[uint32]bool
+		found        codexWindowInfo
+		foundVisible bool
+		foundMin     bool
+	}
+)
+
+// enumCodexWindowProc is registered once via syscall.NewCallback so periodic EnumWindows scans
+// never exhaust Go's 2000-slot Windows callback table during long-running tray sessions.
+func enumCodexWindowProc(hwnd uintptr, _ uintptr) uintptr {
+	vis, _, _ := procIsWindowVisible.Call(hwnd)
+	if vis == 0 {
+		return 1
+	}
+	if isWindowCloaked(hwnd) {
+		return 1
+	}
+
+	var pid uint32
+	procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	if pid == 0 {
+		return 1
+	}
+
+	isCodex, cached := enumCodexState.pidCache[pid]
+	if !cached {
+		isCodex = isCodexImagePath(getProcessImagePath(pid))
+		enumCodexState.pidCache[pid] = isCodex
+	}
+	if !isCodex {
+		return 1
+	}
+
+	if !isMainCodexAppWindow(hwnd) {
+		return 1
+	}
+
+	iconic, _, _ := procIsIconic.Call(hwnd)
+	if iconic != 0 {
+		enumCodexState.foundMin = true
+		enumCodexState.found = codexWindowInfo{HWND: hwnd, PID: pid}
+		return 1
+	}
+
+	rc := getVisibleWindowFrame(hwnd)
+	w := rc.Right - rc.Left
+	h := rc.Bottom - rc.Top
+	if w >= 720 && h >= 520 {
+		enumCodexState.found = codexWindowInfo{HWND: hwnd, PID: pid, Rect: rc}
+		enumCodexState.foundVisible = true
+		return 0
+	}
+	return 1
+}
+
 // findCodexMainWindow scans top-level windows to locate the active OpenAI Codex main workspace window.
 func findCodexMainWindow() (info codexWindowInfo, visible bool, minimized bool) {
-	pidCache := make(map[uint32]bool)
-	var found codexWindowInfo
-	var foundVisible bool
-	var foundMin bool
-
-	cb := syscall.NewCallback(func(hwnd uintptr, lparam uintptr) uintptr {
-		vis, _, _ := procIsWindowVisible.Call(hwnd)
-		if vis == 0 {
-			return 1
-		}
-		if isWindowCloaked(hwnd) {
-			return 1
-		}
-
-		var pid uint32
-		procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
-		if pid == 0 {
-			return 1
-		}
-
-		isCodex, cached := pidCache[pid]
-		if !cached {
-			isCodex = isCodexImagePath(getProcessImagePath(pid))
-			pidCache[pid] = isCodex
-		}
-		if !isCodex {
-			return 1
-		}
-
-		if !isMainCodexAppWindow(hwnd) {
-			return 1
-		}
-
-		iconic, _, _ := procIsIconic.Call(hwnd)
-		if iconic != 0 {
-			foundMin = true
-			found = codexWindowInfo{HWND: hwnd, PID: pid}
-			return 1
-		}
-
-		rc := getVisibleWindowFrame(hwnd)
-		w := rc.Right - rc.Left
-		h := rc.Bottom - rc.Top
-		if w >= 720 && h >= 520 {
-			found = codexWindowInfo{HWND: hwnd, PID: pid, Rect: rc}
-			foundVisible = true
-			return 0
-		}
-		return 1
+	enumCodexOnce.Do(func() {
+		enumCodexCallback = syscall.NewCallback(enumCodexWindowProc)
 	})
 
-	procEnumWindows.Call(cb, 0)
-	return found, foundVisible, foundMin
+	enumCodexMu.Lock()
+	defer enumCodexMu.Unlock()
+
+	enumCodexState.pidCache = make(map[uint32]bool)
+	enumCodexState.found = codexWindowInfo{}
+	enumCodexState.foundVisible = false
+	enumCodexState.foundMin = false
+
+	procEnumWindows.Call(enumCodexCallback, 0)
+	return enumCodexState.found, enumCodexState.foundVisible, enumCodexState.foundMin
 }
 
 // launchCodex launches the installed OpenAI.Codex MSIX app via shell:AppsFolder without modifying it.

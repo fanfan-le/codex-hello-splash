@@ -479,9 +479,11 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		}
 		return 0
 	case wmAppQuit:
+		logDebug("received wmAppQuit")
 		procPostQuitMessage.Call(0)
 		return 0
 	case wmDestroy:
+		logDebug("received wmDestroy")
 		procPostQuitMessage.Call(0)
 		return 0
 	}

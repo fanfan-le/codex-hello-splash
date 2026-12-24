@@ -367,8 +367,9 @@ func launchCodex(aumid string) {
 	_ = cmd.Start()
 }
 
-// raiseCodexBehindSplash lifts Codex above all other normal apps directly underneath our topmost splash
-// using AttachThreadInput on the UI thread so Windows foreground lock never blocks raising Codex!
+// raiseCodexBehindSplash places Codex at the top of the non-topmost Z-order (strictly underneath
+// our topmost splashHWND) using SWP_ASYNCWINDOWPOS + SWP_NOACTIVATE. It never promotes Codex to
+// HWND_TOPMOST (which flashes Codex above the splash and then jumps back) and never blocks our UI thread.
 func raiseCodexBehindSplash(splashHWND uintptr) {
 	info, visible, minimized := findCodexMainWindow()
 	if !visible && !minimized {
@@ -379,38 +380,20 @@ func raiseCodexBehindSplash(splashHWND uintptr) {
 		procShowWindowW.Call(info.HWND, swRestore)
 	}
 	const (
-		hwndNoTopmost = ^uintptr(1) // -2
-		swpNoMove     = 0x0002
-		swpNoSize     = 0x0001
+		hwndTop           = uintptr(0)
+		swpNoSize         = 0x0001
+		swpNoMove         = 0x0002
+		swpNoActivate     = 0x0010
+		swpAsyncWindowPos = 0x4000
 	)
-	fg, _, _ := procGetForegroundWindow.Call()
-	var fgTid, targetTid uintptr
-	if fg != 0 {
-		fgTid, _, _ = procGetWindowThreadProcessId.Call(fg, 0)
-	}
-	targetTid, _, _ = procGetWindowThreadProcessId.Call(info.HWND, 0)
-	curTid, _, _ := procGetCurrentThreadId.Call()
-
-	if fgTid != 0 && fgTid != curTid {
-		procAttachThreadInput.Call(curTid, fgTid, 1)
-		defer procAttachThreadInput.Call(curTid, fgTid, 0)
-	}
-	if targetTid != 0 && targetTid != curTid && targetTid != fgTid {
-		procAttachThreadInput.Call(curTid, targetTid, 1)
-		defer procAttachThreadInput.Call(curTid, targetTid, 0)
-	}
-
-	procSetWindowPos.Call(info.HWND, hwndTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize)
-	procSetWindowPos.Call(info.HWND, hwndNoTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize)
-	procBringWindowToTop.Call(info.HWND)
-	procSetForegroundWindow.Call(info.HWND)
+	procSetWindowPos.Call(info.HWND, hwndTop, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate|swpAsyncWindowPos)
 	if splashHWND != 0 {
 		procSetWindowPos.Call(splashHWND, hwndTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
 	}
 }
 
 // focusCodexWindow reliably brings Codex to foreground even from a background tray process
-// by temporarily attaching thread input with the current foreground window.
+// by temporarily attaching thread input with the current foreground window (never toggling HWND_TOPMOST).
 func focusCodexWindow() {
 	info, visible, minimized := findCodexMainWindow()
 	if !visible && !minimized {
@@ -422,9 +405,9 @@ func focusCodexWindow() {
 	}
 
 	const (
-		hwndNoTopmost = ^uintptr(1) // -2
-		swpNoMove     = 0x0002
-		swpNoSize     = 0x0001
+		hwndTop   = uintptr(0)
+		swpNoSize = 0x0001
+		swpNoMove = 0x0002
 	)
 
 	fg, _, _ := procGetForegroundWindow.Call()
@@ -444,8 +427,7 @@ func focusCodexWindow() {
 		defer procAttachThreadInput.Call(curTid, targetTid, 0)
 	}
 
-	procSetWindowPos.Call(info.HWND, hwndTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize)
-	procSetWindowPos.Call(info.HWND, hwndNoTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize)
+	procSetWindowPos.Call(info.HWND, hwndTop, 0, 0, 0, 0, swpNoMove|swpNoSize)
 	procBringWindowToTop.Call(info.HWND)
 	procSetForegroundWindow.Call(info.HWND)
 }

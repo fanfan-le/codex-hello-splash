@@ -1295,6 +1295,7 @@
     appReleased: true,
     holdStartedAt: 0,
     holdAccumSec: 0,
+    holdWaveOffset: 0,
     running: false,
     dismissing: false,
     dismissStart: 0,
@@ -1524,7 +1525,7 @@
 
     colorDots.setAttribute('opacity', `${dotsVis.toFixed(3)}`);
     if (dotsVis > 0.005) {
-      const waveBase = typeof holdWaveTime === 'number' ? holdWaveTime : te;
+      const waveBase = typeof holdWaveTime === 'number' ? holdWaveTime : (te + state.holdWaveOffset);
       const waveT = (waveBase - 4.56) * 10.5;
       const b1 = -Math.abs(Math.sin(waveT)) * 11;
       const b2 = -Math.abs(Math.sin(waveT - 0.65)) * 12;
@@ -1588,15 +1589,18 @@
       if (heldRealSec >= 6.5) {
         // Failsafe cap so we never hold forever
         state.holdAccumSec += heldRealSec * speed;
+        state.holdWaveOffset += heldRealSec * 1.05;
         state.holdStartedAt = 0;
         state.appReleased = true;
         t = holdPointT;
       } else {
         t = holdPointT;
-        waveTime = 4.92 + heldRealSec * 1.05;
+        waveTime = 4.92 + state.holdWaveOffset + heldRealSec * 1.05;
       }
     } else if (state.holdStartedAt !== 0 && state.appReleased) {
-      state.holdAccumSec += ((now - state.holdStartedAt) * 0.001) * speed;
+      const heldRealSec = (now - state.holdStartedAt) * 0.001;
+      state.holdAccumSec += heldRealSec * speed;
+      state.holdWaveOffset += heldRealSec * 1.05;
       state.holdStartedAt = 0;
       t = ((now - state.startTime) * 0.001) * speed - state.holdAccumSec;
     }
@@ -1633,6 +1637,7 @@
     state.appReleased = !state.holdForApp;
     state.holdStartedAt = 0;
     state.holdAccumSec = 0;
+    state.holdWaveOffset = 0;
     const nextName = typeof opts.name === 'string' ? opts.name : state.name;
 
     await ensureSignatureFont(nextName, state.fontStyle);

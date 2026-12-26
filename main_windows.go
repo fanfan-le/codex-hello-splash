@@ -55,22 +55,23 @@ const (
 	trayClassName = "HelloCodexSplashTrayWindow"
 	mutexName     = `Local\HelloCodexSplashSingleInstance`
 
-	wmLButtonUp     = 0x0202
-	wmLButtonDblClk = 0x0203
-	wmRButtonUp     = 0x0205
-	wmContextMenu   = 0x007B
-	wmAppTrayIcon   = wmApp + 1
-	wmAppRemotePlay = wmApp + 2
-	wmAppQuit       = wmApp + 3
+	wmLButtonUp       = 0x0202
+	wmLButtonDblClk   = 0x0203
+	wmRButtonUp       = 0x0205
+	wmContextMenu     = 0x007B
+	wmAppTrayIcon     = wmApp + 1
+	wmAppRemotePlay   = wmApp + 2
+	wmAppQuit         = wmApp + 3
+	wmAppRemoteLaunch = wmApp + 4
 
-	nimAdd         = 0x00000000
-	nimModify      = 0x00000001
-	nimDelete      = 0x00000002
-	nifMessage     = 0x00000001
-	nifIcon        = 0x00000002
-	nifTip         = 0x00000004
-	nifInfo        = 0x00000010
-	niifInfo       = 0x00000001
+	nimAdd     = 0x00000000
+	nimModify  = 0x00000001
+	nimDelete  = 0x00000002
+	nifMessage = 0x00000001
+	nifIcon    = 0x00000002
+	nifTip     = 0x00000004
+	nifInfo    = 0x00000010
+	niifInfo   = 0x00000001
 
 	mfString       = 0x00000000
 	mfChecked      = 0x00000008
@@ -245,7 +246,7 @@ func (a *appState) addTrayIcon(showBalloon bool) {
 		nid.UFlags |= nifInfo
 		nid.DwInfoFlags = niifInfo
 		copyUTF16(nid.SzInfoTitle[:], greeting+" 已就绪")
-		copyUTF16(nid.SzInfo[:], "照常点开或还原 Codex 即可播放开屏动画；右键托盘图标可自定义名称、切换图案或开启自启。")
+		copyUTF16(nid.SzInfo[:], "启动或关闭后重开 Codex 即可播放开屏动画；右键托盘图标可自定义名称、切换图案或开启自启。")
 	}
 
 	procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&nid)))
@@ -470,6 +471,11 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			}
 			return 0
 		}
+	case wmAppRemoteLaunch:
+		if app != nil {
+			app.launchCodexWithSplash()
+		}
+		return 0
 	case wmAppRemotePlay:
 		if app != nil {
 			if app.watcher != nil {
@@ -491,9 +497,14 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	return r
 }
 
-func createTrayWindow() (uintptr, error) {
+func createTrayWindow(preview bool) (uintptr, error) {
+	// A one-shot preview must never intercept commands for the resident tray.
+	className := trayClassName
+	if preview {
+		className += "Preview"
+	}
 	hInst, _, _ := procGetModuleHandleW.Call(0)
-	cls, _ := syscall.UTF16PtrFromString(trayClassName)
+	cls, _ := syscall.UTF16PtrFromString(className)
 	wc := wndClassExW{
 		Size:      uint32(unsafe.Sizeof(wndClassExW{})),
 		WndProc:   syscall.NewCallback(trayWndProc),
@@ -515,7 +526,17 @@ func createTrayWindow() (uintptr, error) {
 	return hwnd, nil
 }
 
-func ensureSingleInstance(allowMultiple bool) windows.Handle {
+func existingInstanceMessage(background, launch bool) uintptr {
+	if launch {
+		return wmAppRemoteLaunch
+	}
+	if background {
+		return 0
+	}
+	return wmAppRemotePlay
+}
+
+func ensureSingleInstance(allowMultiple bool, message uintptr) windows.Handle {
 	if allowMultiple {
 		return 0
 	}
@@ -524,8 +545,8 @@ func ensureSingleInstance(allowMultiple bool) windows.Handle {
 	if err == windows.ERROR_ALREADY_EXISTS {
 		cls, _ := syscall.UTF16PtrFromString(trayClassName)
 		existing, _, _ := procFindWindowW.Call(uintptr(unsafe.Pointer(cls)), 0)
-		if existing != 0 {
-			procPostMessageW.Call(existing, wmAppRemotePlay, 0, 0)
+		if existing != 0 && message != 0 {
+			procPostMessageW.Call(existing, message, 0, 0)
 		}
 		if h != 0 {
 			_ = windows.CloseHandle(h)
@@ -550,7 +571,7 @@ func main() {
 	enableHighDPI()
 	initCOMApartment()
 
-	mutexHandle := ensureSingleInstance(*previewOnce)
+	mutexHandle := ensureSingleInstance(*previewOnce, existingInstanceMessage(*background, *launchNow))
 	if mutexHandle != 0 {
 		defer windows.CloseHandle(mutexHandle)
 	}
@@ -571,10 +592,10 @@ func main() {
 
 	if !*previewOnce {
 		initDebugLog()
-		logDebug("Hello-Codex helper started name=" + cfg.Name)
+		logDebug("Hello-Codex helper started")
 	}
 
-	trayHWND, err := createTrayWindow()
+	trayHWND, err := createTrayWindow(*previewOnce)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

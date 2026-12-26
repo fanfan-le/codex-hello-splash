@@ -892,6 +892,7 @@
   // 0. Dynamic Ultra-Light (~6 KB) CJK Signature WebFont Loader (Google + Loli Mirror)
   // =========================================================================
   const loadedFontKeys = new Set();
+  const pendingFonts = new Map();
 
   function loadStylesheet(href, timeoutMs) {
     return new Promise(resolve => {
@@ -934,6 +935,16 @@
     const key = `${spec.family}::${uniqueChars}`;
     if (loadedFontKeys.has(key)) return;
 
+    // Native prefetch and play often arrive together. Share the same in-flight request.
+    if (!pendingFonts.has(key)) {
+      const pending = fetchSignatureFont(spec, styleName, uniqueChars, key)
+        .finally(() => pendingFonts.delete(key));
+      pendingFonts.set(key, pending);
+    }
+    return pendingFonts.get(key);
+  }
+
+  async function fetchSignatureFont(spec, styleName, uniqueChars, key) {
     const enc = encodeURIComponent(uniqueChars);
     const results = await Promise.all(spec.params.map(p => loadSingleFontParam(p, enc)));
     let loaded = false;
@@ -1142,7 +1153,7 @@
   }
 
   function configureNameLayout(rawName) {
-    const clean = (rawName || '').trim().replace(/[！!]+$/, '').trim().slice(0, 20);
+    const clean = Array.from((rawName || '').trim().replace(/[！!]+$/, '').trim()).slice(0, 20).join('');
     state.name = clean;
     layout.hasName = clean.length > 0;
 
@@ -1650,7 +1661,11 @@
     state.holdWaveOffset = 0;
     const nextName = typeof opts.name === 'string' ? opts.name : state.name;
 
-    await ensureSignatureFont(nextName, state.fontStyle);
+    // Both native hosts reveal after 320 ms. Reserve time for the 110 ms kickoff fallback.
+    await Promise.race([
+      ensureSignatureFont(nextName, state.fontStyle),
+      new Promise(resolve => setTimeout(resolve, 150))
+    ]);
     if (myToken !== playToken) return;
 
     configureNameLayout(nextName);
@@ -1758,6 +1773,7 @@
   }
 
   function openNameEditor(initialName) {
+    ++playToken; // Invalidate a pending font load or frame kickoff before entering the editor.
     cancelAnimationFrame(state.rafId);
     state.running = false;
     state.dismissing = false;
@@ -1779,7 +1795,7 @@
   }
 
   function submitNameEditor() {
-    const nextName = editorInput.value.trim().slice(0, 20);
+    const nextName = Array.from(editorInput.value.trim()).slice(0, 20).join('');
     closeNameEditorSilent();
     if (!isNative) {
       try { localStorage.setItem('codex_splash_custom_name', nextName); } catch (_) {}
@@ -1964,7 +1980,7 @@
       } catch (_) {}
     }
 
-    await ensureSignatureFont(initName, state.fontStyle);
+    if (initSeek !== null || openEditorParam) await ensureSignatureFont(initName, state.fontStyle);
     configureNameLayout(initName);
 
     if (isNative) {

@@ -23,19 +23,19 @@ rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
 echo "[1/4] Compiling macOS Swift menu-bar app..."
-SWIFT_SRC="$SCRIPT_DIR/Sources/main.swift"
+SWIFT_SRC=("$SCRIPT_DIR/Sources/main.swift" "$SCRIPT_DIR/Sources/WindowPresence.swift")
 COMMON_FLAGS=(-swift-version 5 -O -framework Cocoa -framework WebKit)
 
 if [ "$UNIVERSAL" = true ]; then
   ARM_BIN="$DIST_DIR/${BIN_NAME}-arm64"
   X64_BIN="$DIST_DIR/${BIN_NAME}-x86_64"
-  swiftc "${COMMON_FLAGS[@]}" -target arm64-apple-macos13.0 "$SWIFT_SRC" -o "$ARM_BIN"
-  swiftc "${COMMON_FLAGS[@]}" -target x86_64-apple-macos13.0 "$SWIFT_SRC" -o "$X64_BIN"
+  swiftc "${COMMON_FLAGS[@]}" -target arm64-apple-macos13.0 "${SWIFT_SRC[@]}" -o "$ARM_BIN"
+  swiftc "${COMMON_FLAGS[@]}" -target x86_64-apple-macos13.0 "${SWIFT_SRC[@]}" -o "$X64_BIN"
   lipo -create -output "$APP_DIR/Contents/MacOS/$BIN_NAME" "$ARM_BIN" "$X64_BIN"
   rm -f "$ARM_BIN" "$X64_BIN"
   echo "Built universal binary (arm64 + x86_64)."
 else
-  swiftc "${COMMON_FLAGS[@]}" "$SWIFT_SRC" -o "$APP_DIR/Contents/MacOS/$BIN_NAME"
+  swiftc "${COMMON_FLAGS[@]}" "${SWIFT_SRC[@]}" -o "$APP_DIR/Contents/MacOS/$BIN_NAME"
   echo "Built native binary ($(uname -m))."
 fi
 
@@ -59,7 +59,8 @@ if command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
 fi
 
 echo "[4/4] Ad-hoc signing bundle..."
-codesign --force --deep --sign - "$APP_DIR" >/dev/null 2>&1 || true
+codesign --force --deep --sign - "$APP_DIR"
+codesign --verify --strict "$APP_DIR"
 
 echo "Built: $APP_DIR"
 

@@ -16,6 +16,7 @@ $env:GOOS = 'windows'
 $env:GOARCH = 'amd64'
 $env:CGO_ENABLED = '0'
 go build -trimpath -ldflags='-s -w -H=windowsgui' -o $exePath .
+if ($LASTEXITCODE -ne 0) { throw "go build failed (exit $LASTEXITCODE)" }
 
 Write-Host "Built: $exePath ($([math]::Round((Get-Item $exePath).Length / 1MB, 2)) MB)"
 

@@ -4,7 +4,7 @@
   <img src="assets/icon.png" width="110" alt="Hello Codex Icon" />
 </p>
 
-一款独立运行的 **Windows 系统托盘 / macOS 菜单栏**开屏启动动画小助手，**不修改原版 Codex 客户端任何文件**。每次打开或切回 Codex 时，弹出参考 Apple 初始化「Hello」风格的无边框圆角极光毛玻璃开屏动画：
+一款独立运行的 **Windows 系统托盘 / macOS 菜单栏**开屏启动动画小助手，**不修改原版 Codex 客户端任何文件**。默认在启动或关闭窗口后重开 Codex 时，弹出参考 Apple 初始化「Hello」风格的无边框圆角极光毛玻璃开屏动画：
 
 ## 🎬 效果演示（60fps 实机动画）
 
@@ -26,6 +26,8 @@
    - **Codex 3D 徽标（默认）**：六瓣冰晶蓝白毛玻璃云朵 + 深海蓝圆角 `>`；
    - **3D 透明小云朵**：3D 珍珠白半透明小云朵 + 黑色胶囊大眼与彩色光点眨眼。
 4. **只在启动时优雅触发**：默认仅在**冷启动或关闭(`X`)后重新打开 Codex** 时触发（切窗口、最小化还原不打扰）；支持点按、向上轻扫、滚轮上滑或按 `Space` / `Enter` / `Esc` 随时跳过。
+
+中文手写字体会将去重、排序后的字符放入 Google Fonts 请求，连接失败时会尝试 fonts.loli.net。网络较慢时先用本机字体播放。若不希望请求在线字体，请选择「苹果极细体」。
 
 ---
 
@@ -70,7 +72,7 @@
 
 1. 从 [GitHub Releases](../../releases) 下载 `Hello-Codex-Windows.zip` 并解压。
 2. 双击运行 **`Hello-Codex.exe`**（首次启动播放一次预览并常驻右下角系统托盘）。
-3. 以后照常打开、还原或切回 **OpenAI Codex**，即可自动播放开屏动画。
+3. 默认仅在启动或关闭窗口后重开 **OpenAI Codex** 时播放。切回前台触发可在托盘菜单中开启。
 4. 右键托盘小图标可随时操作：
    - **打开 Codex（带开屏动画）**
    - **重新预览动画**
@@ -80,12 +82,12 @@
    - **切回 Codex 前台时也触发**（离开 Codex ≥ 8 秒后切回触发，可按需开关）
    - **随 Windows 开机自启**
 
-> 命令行参数：`--preview`（单次预览后退出）、`--launch`（启动 Codex 并播放）、`--background`（静默驻留托盘）、`--name "你的名字"`、`--mascot codex|cloud`、`--fast`。
+> 命令行参数：`--preview`（单次预览后退出）、`--launch`（启动 Codex 并播放）、`--background`（静默驻留托盘）、`--name "你的名字"`、`--font autograph|whisper|cursive|apple`、`--mascot codex|cloud`、`--fast`。
 
 #### Windows 本地源码编译
 
 ```powershell
-# 需 Go 1.22+（纯 Go 零 CGO 编译，单文件免外部 DLL）
+# 需 Go 1.26+（纯 Go 零 CGO 编译，单文件免外部 DLL）
 ./build-windows.ps1 -Zip
 # 产物位于 dist/Hello-Codex.exe 与 dist/Hello-Codex-Windows.zip
 ```
@@ -97,7 +99,7 @@
 1. 从 [GitHub Releases](../../releases) 下载 `Hello-Codex-macOS.zip` 并解压。
 2. 将 **`Hello Codex.app`** 拖入「应用程序」文件夹。
 3. 双击运行，点击顶部菜单栏小云朵图标，选择 **「自定义名称…」** 或 **「打开 Codex（带开屏动画）」**。
-4. 以后照常打开或切回 Codex 即可自动触发开屏动画。
+4. 默认仅在启动或关闭窗口后重开 Codex 时播放。切回前台触发可在菜单栏中开启。
 
 > 说明：本工具未购买 Apple 开发者公证签名，首次在 macOS 打开若提示“无法验证开发者”，请在「系统设置 → 隐私与安全性」点击「仍要打开」，或在终端执行 `xattr -cr "/Applications/Hello Codex.app"`。
 
@@ -135,6 +137,7 @@ codex-hello-splash/
 ├── build-windows.ps1          # Windows 一键编译打包脚本
 ├── macos/
 │   ├── Sources/main.swift     # macOS 原生 AppKit + 透明 WKWebView 菜单栏助手
+│   ├── Sources/WindowPresence.swift  # 窗口出现、最小化还原和重开判定
 │   ├── Info.plist             # LSUIElement 菜单栏应用配置
 │   └── build-macos.sh         # macOS Universal（arm64 + x86_64）打包脚本
 └── .github/workflows/

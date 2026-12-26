@@ -30,7 +30,7 @@
 
 1. **获取二进制**：
    - 优先从最新 GitHub Release 下载 `Hello-Codex-Windows.zip` 并解压出 `Hello-Codex.exe`；
-   - 或在仓库目录执行 `./build-windows.ps1` 本地编译（需 Go 1.22+，输出 `dist/Hello-Codex.exe`）。
+   - 或在仓库目录执行 `./build-windows.ps1` 本地编译（需 Go 1.26+，输出 `dist/Hello-Codex.exe`）。
 2. **停止旧进程并安装到用户目录**：
    ```powershell
    Get-Process Hello-Codex -ErrorAction SilentlyContinue | Stop-Process -Force

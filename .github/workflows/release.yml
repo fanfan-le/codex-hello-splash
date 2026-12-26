@@ -22,6 +22,9 @@ jobs:
         with:
           go-version: "stable"
 
+      - name: Test Windows watcher and tray
+        run: go test ./...
+
       - name: Build Windows tray app & zip
         shell: pwsh
         run: ./build-windows.ps1 -Zip
@@ -34,10 +37,17 @@ jobs:
 
   build-macos:
     name: macOS (Universal arm64 + x86_64)
-    runs-on: macos-latest
+    # Keep the universal build independent of the arm64 runner queue.
+    runs-on: ${{ vars.MACOS_RUNNER || 'macos-26-intel' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Test macOS window tracking
+        run: |
+          swiftc macos/Sources/WindowPresence.swift macos/Tests/WindowPresenceTests.swift -o "$RUNNER_TEMP/window-tests"
+          "$RUNNER_TEMP/window-tests"
+          cmp assets/splash.html Hello-Codex-Preview.html
 
       - name: Build macOS Universal .app & zip
         run: |

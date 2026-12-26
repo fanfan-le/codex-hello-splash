@@ -169,6 +169,8 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler, WKNavigat
     private var pendingPlay = false
     private var pendingTargetRect: NSRect?
     private var dynamicTracker: (() -> NSRect?)?
+    private var startupProbe: (() -> CodexStartup?)?
+    private var startupTask: Task<Void, Never>?
     private var trackingTimer: Timer?
     private var lastAppliedFrame: NSRect = .zero
     private var lastFitWindow = false
@@ -243,11 +245,13 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler, WKNavigat
         loadSplashDocument()
     }
 
-    func play(targetRect: NSRect? = nil, dynamicTracker: (() -> NSRect?)? = nil) {
+    func play(targetRect: NSRect? = nil, dynamicTracker: (() -> NSRect?)? = nil,
+              startupProbe: (() -> CodexStartup?)? = nil) {
         let run = { [weak self] in
             guard let self = self else { return }
             self.pendingTargetRect = targetRect
             self.dynamicTracker = dynamicTracker
+            self.startupProbe = startupProbe
             self.playOnMain()
         }
         if Thread.isMainThread {
@@ -298,10 +302,32 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler, WKNavigat
         let mascotJS = cfg.mascot == "cloud" ? "cloud" : "codex"
         let fontJS = ["autograph", "whisper", "cursive", "apple"].contains(cfg.fontStyle) ? cfg.fontStyle : "autograph"
         let nameJS = encodeJSONString(cfg.name)
-        let js = "window.__codexSplash && window.__codexSplash.play({ mascot: '\(mascotJS)', fastMode: \(fastJS), name: \(nameJS), fontStyle: '\(fontJS)', fitWindow: \(fitJS), cornerRadius: \(radiusJS) });"
+        let hold = startupProbe != nil
+        let js = "window.__codexSplash && window.__codexSplash.play({ holdForApp: \(hold), mascot: '\(mascotJS)', fastMode: \(fastJS), name: \(nameJS), fontStyle: '\(fontJS)', fitWindow: \(fitJS), cornerRadius: \(radiusJS) });"
         webView.evaluateJavaScript(js, completionHandler: nil)
 
         startDynamicTrackingIfNeeded()
+        startupTask?.cancel()
+        if let probe = startupProbe {
+            HelperLog.write("waiting for Codex startup")
+            startupTask = Task { @MainActor [weak self] in
+                let root = FileManager.default.homeDirectoryForCurrentUser
+                    .appendingPathComponent("Library/Logs/com.openai.codex")
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                while !Task.isCancelled {
+                    if let startup = probe() {
+                        let ready = await Task.detached(priority: .utility) { startup.ready(in: root) }.value
+                        guard !Task.isCancelled, self?.playSeq == currentSeq else { return }
+                        if ready {
+                            HelperLog.write("Codex app_start complete; releasing splash")
+                            _ = try? await self?.webView.evaluateJavaScript("window.__codexSplash.releaseApp()")
+                            return
+                        }
+                    }
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                }
+            }
+        }
 
         // Wait for JS "frameReady" before revealing so stale/unresized frames never flash,
         // with a 320ms safety fallback matching the Windows overlay.
@@ -317,7 +343,7 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler, WKNavigat
             self?.hideOnMain()
         }
         failsafeWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 9.5, execute: item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (hold ? 21 : 9.5), execute: item)
     }
 
     private func startDynamicTrackingIfNeeded() {
@@ -379,6 +405,9 @@ final class SplashOverlayController: NSObject, WKScriptMessageHandler, WKNavigat
 
     private func hideOnMain() {
         stopDynamicTracking()
+        startupTask?.cancel()
+        startupTask = nil
+        startupProbe = nil
         dynamicTracker = nil
         revealFallbackWorkItem?.cancel()
         revealFallbackWorkItem = nil
@@ -495,6 +524,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastAutoTrigger = Date.distantPast
     private var codexAwaySince: Date? = Date().addingTimeInterval(-15)
     private var codexPIDs = Set<pid_t>()
+    private var pendingStartup: CodexStartup?
     private var presenceTracker = CodexPresenceTracker()
     private var pollTimer: Timer?
     private var fastPollUntil = Date.distantPast
@@ -819,6 +849,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func registerCodex(_ app: NSRunningApplication) {
+        let pid = app.processIdentifier
+        guard codexPIDs.insert(pid).inserted else { return }
+        // Activation can precede didLaunch and launchDate can still be nil.
+        pendingStartup = CodexStartup(pid: pid, launched: app.launchDate ?? Date())
+    }
+
+    private func takeStartup() -> CodexStartup? {
+        defer { pendingStartup = nil }
+        guard let startup = pendingStartup, Date().timeIntervalSince(startup.launched) < 60 else { return nil }
+        return startup
+    }
+
     private func triggerSplashIfAllowed(targetRect: NSRect?, trackCodex: Bool) {
         guard !overlay.isActive else { return }
         let now = Date()
@@ -834,7 +877,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let tracker: (() -> NSRect?)? = trackCodex ? { [weak self] in
             self?.findCodexWindowState()?.rect
         } : nil
-        overlay.play(targetRect: targetRect, dynamicTracker: tracker)
+        let probe = takeStartup().map { startup in { startup } }
+        overlay.play(targetRect: targetRect, dynamicTracker: tracker, startupProbe: probe)
     }
 
     @objc private func onWorkspaceAppLaunched(_ note: Notification) {
@@ -842,7 +886,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
               isCodexApp(running) else {
             return
         }
-        codexPIDs.insert(running.processIdentifier)
+        registerCodex(running)
         codexAwaySince = nil
         HelperLog.write("didLaunch/Unhide codex pid=\(running.processIdentifier) bid=\(running.bundleIdentifier ?? "nil")")
         // Fast-poll so we catch the exact frame Codex's real main window appears and cover it edge-to-edge.
@@ -855,7 +899,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
               isCodexApp(running) else {
             return
         }
-        codexPIDs.insert(running.processIdentifier)
+        registerCodex(running)
         let away = codexAwaySince
         codexAwaySince = nil
         HelperLog.write("didActivate codex pid=\(running.processIdentifier) wasPresent=\(presenceTracker.wasPresent)")
@@ -889,6 +933,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         codexPIDs.remove(running.processIdentifier)
+        if pendingStartup?.pid == running.processIdentifier { pendingStartup = nil }
         HelperLog.write("didTerminate codex pid=\(running.processIdentifier) remaining=\(Array(codexPIDs))")
         if codexPIDs.isEmpty {
             presenceTracker.markAbsentImmediately()
@@ -927,9 +972,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         suppressUntil = Date().addingTimeInterval(8.0)
         focusCodexOnFinish = true
         let initialRect = findCodexWindowState()?.rect
+        var startup = takeStartup()
+        let cold = codexPIDs.isEmpty || startup != nil
+        let probe: (() -> CodexStartup?)? = cold ? { [weak self] in
+            if startup == nil { startup = self?.takeStartup() }
+            return startup
+        } : nil
         overlay.play(targetRect: initialRect, dynamicTracker: { [weak self] in
             self?.findCodexWindowState()?.rect
-        })
+        }, startupProbe: probe)
 
         if let appURL = resolveCodexAppURL() {
             let config = NSWorkspace.OpenConfiguration()

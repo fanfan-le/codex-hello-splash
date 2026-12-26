@@ -45,7 +45,7 @@ jobs:
 
       - name: Test macOS window tracking
         run: |
-          swiftc macos/Sources/WindowPresence.swift macos/Tests/WindowPresenceTests.swift -o "$RUNNER_TEMP/window-tests"
+          swiftc macos/Sources/Startup.swift macos/Sources/WindowPresence.swift macos/Tests/WindowPresenceTests.swift -o "$RUNNER_TEMP/window-tests"
           "$RUNNER_TEMP/window-tests"
           cmp assets/splash.html Hello-Codex-Preview.html
 

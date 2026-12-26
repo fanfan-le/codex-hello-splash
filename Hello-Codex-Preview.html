@@ -1593,7 +1593,7 @@
       : ((now - state.startTime) * 0.001) * speed - state.holdAccumSec;
 
     // Seamless App-Ready Hold: if host asked to wait for Codex UI to finish cold booting,
-    // hold cleanly on the centered 3D emblem colorful thinking-dots beat (capped at 6.5s max)!
+    // hold cleanly on the centered 3D emblem colorful thinking-dots beat with a bounded wait.
     const writeEnd = layout.hasName ? 2.52 : 1.50;
     const holdPointT = 4.92 - (2.52 - writeEnd);
     let t = rawT;
@@ -1604,7 +1604,7 @@
         state.holdStartedAt = now;
       }
       const heldRealSec = (now - state.holdStartedAt) * 0.001;
-      if (heldRealSec >= 6.5) {
+      if (heldRealSec >= (isMacWebView ? 12 : 6.5)) {
         // Failsafe cap so we never hold forever
         state.holdAccumSec += heldRealSec * speed;
         state.holdWaveOffset += heldRealSec * 1.05;

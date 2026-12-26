@@ -23,7 +23,7 @@ rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
 echo "[1/4] Compiling macOS Swift menu-bar app..."
-SWIFT_SRC=("$SCRIPT_DIR/Sources/main.swift" "$SCRIPT_DIR/Sources/WindowPresence.swift")
+SWIFT_SRC=("$SCRIPT_DIR/Sources/main.swift" "$SCRIPT_DIR/Sources/WindowPresence.swift" "$SCRIPT_DIR/Sources/Startup.swift")
 COMMON_FLAGS=(-swift-version 5 -O -framework Cocoa -framework WebKit)
 
 if [ "$UNIVERSAL" = true ]; then

@@ -4,6 +4,15 @@ import Foundation
 @main
 enum WindowPresenceTests {
     static func main() {
+        let launch = Date(timeIntervalSince1970: 100)
+        let event = "1970-01-01T00:01:48.123Z info client.performance.span name=app_start outcome=success rendererWindowAppearance=primary visible=true"
+        precondition(CodexStartup.isReady(event, since: launch))
+        precondition(!CodexStartup.isReady(event, since: launch.addingTimeInterval(10)))
+        for value in ["aborted", "failed"] {
+            precondition(!CodexStartup.isReady(event.replacingOccurrences(of: "success", with: value), since: launch))
+        }
+        precondition(!CodexStartup.isReady(event.replacingOccurrences(of: "primary", with: "popup"), since: launch))
+        precondition(!CodexStartup.isReady(event.replacingOccurrences(of: "app_start", with: "thread_navigation"), since: launch))
         let normal = CodexWindow(id: 1, rect: CGRect(x: 230, y: 170, width: 850, height: 582))
         let dock = CodexWindow(id: 1, rect: CGRect(x: 258, y: 103, width: 1322, height: 583))
         let opening = CodexWindow(id: 1, rect: CGRect(x: 236, y: 174, width: 838, height: 574))
